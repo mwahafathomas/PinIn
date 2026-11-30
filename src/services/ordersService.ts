@@ -184,6 +184,8 @@ export async function createOrder(data: {
   quantity?: number;
   imageUrl?: string;
   deliveryFee?: number;
+  deliveryAddressText?: string;
+  status?: string;
   items?: PlaceOrderItemInput[];
 }): Promise<{ success: boolean; orders: OrderRecord[]; order: OrderRecord; error?: string }> {
   // Claim order & tracking number from Supabase `order_tracking_pool` if available
@@ -274,6 +276,7 @@ export async function createOrder(data: {
 
   const trackingNumber = pooledTrackingNumber || orderNumber.replace('PIN-', 'PIN-TRK-');
   const invoiceNumber = orderNumber.replace('PIN-', 'INV-');
+  const orderStatus = data.status || 'pending';
 
   // Single unified order record for the entire cart
   const record: OrderRecord = {
@@ -304,13 +307,13 @@ export async function createOrder(data: {
     price: totalCalculatedPrice,
     quantity: totalQuantity,
     dateBought: dateBoughtFormatted,
-    status: 'Order placed',
-    deliveryStatus: 'Order placed',
-    shippingStatus: 'order_paid',
+    status: orderStatus,
+    deliveryStatus: orderStatus,
+    shippingStatus: orderStatus === 'pending' ? 'pending' : 'order_paid',
     packageInfo: 'Standard parcel',
     courier: 'PinIn Express',
     trackingNumber,
-    latestUpdate: 'Order placed and confirmed',
+    latestUpdate: orderStatus === 'pending' ? 'Awaiting payment confirmation' : 'Order placed and confirmed',
     latestUpdateTime: dateBoughtIso,
     imageUrl: imagesList[0] || data.imageUrl,
     images: imagesList,
@@ -332,9 +335,27 @@ export async function createOrder(data: {
     archiveListingImage(record.listingId, record.imageUrl, record.itemBought, record.images);
   }
 
-  // 1. Insert into Supabase `orders` table with multi-tier fallback resilience
+  // 1. Insert into Supabase `orders` table using exact columns verified on public.orders
+  let insertedToSupabase = false;
+  let insertErrorMessage: string | undefined;
+
+  const formattedAddress =
+    data.deliveryAddressText?.trim() ||
+    [
+      record.streetAddressLine1,
+      record.streetAddressLine2,
+      record.cityTown,
+      record.province,
+      record.postalCode,
+    ]
+      .filter(Boolean)
+      .join(', ') ||
+    '';
+
+  const deliveryAddressValue: string | null = formattedAddress.trim() || null;
+
   try {
-    const fullRow: Record<string, any> = {
+    const ordersRow = {
       id: record.id,
       order_number: record.orderNumber,
       invoice_number: record.invoiceNumber,
@@ -347,11 +368,12 @@ export async function createOrder(data: {
       seller_name: record.sellerName,
       seller_id: record.sellerId || null,
       item_bought: record.itemBought,
-      item_price: record.itemPrice,
-      price: record.price,
-      quantity: record.quantity,
-      delivery_estimation: record.deliveryEstimation,
+      item_price: Number(record.itemPrice) || 0,
+      quantity: Number(record.quantity) || 1,
+      price: Number(record.price) || 0,
       delivery: record.delivery,
+      delivery_address: deliveryAddressValue,
+      delivery_estimation: record.deliveryEstimation,
       recipient_name: record.recipientName || null,
       recipient_phone: record.recipientPhone || null,
       street_address_line1: record.streetAddressLine1 || null,
@@ -374,95 +396,68 @@ export async function createOrder(data: {
       images: record.images,
     };
 
-    const { data: fullData, error: fullError } = await supabase.from('orders').insert([fullRow]).select();
+    const { data: insertedData, error: insertError } = await supabase
+      .from('orders')
+      .insert([ordersRow])
+      .select();
 
-    if (fullError) {
-      console.warn('[Supabase Orders] Full schema insert notice:', fullError.message, fullError.code);
-      // Attempt 2: Standard row with only core columns guaranteed by base setup_orders_and_analytics.sql
-      const baseRow: Record<string, any> = {
-        id: record.id,
-        order_number: record.orderNumber,
-        username: record.username,
-        user_email: record.userEmail,
-        date_bought: record.dateBought,
-        item_bought: record.itemBought,
-        item_price: Number(record.itemPrice) || 0,
-        seller_name: record.sellerName,
-        quantity: Number(record.quantity) || 1,
-        delivery_estimation: record.deliveryEstimation,
-        delivery: record.delivery,
-        buyer_name: record.buyerName,
-        buyer_email: record.buyerEmail,
-        buyer_id: record.buyerId || null,
-        seller_id: record.sellerId || null,
-        price: Number(record.price) || 0,
-        listing_id: record.listingId || null,
-        image_url: record.imageUrl || null,
-        status: record.status,
-      };
-
-      const { data: baseData, error: baseError } = await supabase.from('orders').insert([baseRow]).select();
-
-      if (baseError) {
-        console.warn('[Supabase Orders] Base row insert notice:', baseError.message, baseError.code);
-        // Attempt 3: Omit id so Postgres can use its default gen_random_uuid() or serial
-        const { id: _omitId, ...rowWithoutId } = baseRow;
-        const { data: noIdData, error: noIdError } = await supabase.from('orders').insert([rowWithoutId]).select();
-
-        if (noIdError) {
-          console.error('[Supabase Orders] All insert tiers failed:', noIdError.message, noIdError.details);
-        } else {
-          if (noIdData && noIdData[0]?.id) {
-            record.id = String(noIdData[0].id);
-          }
-          console.log('[Supabase Orders] Insert succeeded with DB-generated ID');
-        }
-      } else {
-        if (baseData && baseData[0]?.id) {
-          record.id = String(baseData[0].id);
-        }
-        console.log('[Supabase Orders] Insert succeeded with base schema');
+    if (!insertError) {
+      insertedToSupabase = true;
+      if (insertedData && insertedData[0]?.id) {
+        record.id = String(insertedData[0].id);
       }
+      console.log('[Supabase Orders] Insert succeeded');
     } else {
-      if (fullData && fullData[0]?.id) {
-        record.id = String(fullData[0].id);
-      }
-      console.log('[Supabase Orders] Insert succeeded with full schema');
+      insertErrorMessage = insertError.message;
+      console.error('[Supabase Orders] Insert failed:', insertErrorMessage);
     }
 
-    // Trigger send-order-email Edge Function
-    const newOrder = record;
-    try {
-      console.log('Sending email for order', newOrder.id);
-      const { data: emailData, error: emailError } = await supabase.functions.invoke('send-order-email', {
-        body: { order_id: newOrder.id, type: 'purchase' }
-      });
-      console.log('Email result', emailData, emailError);
-    } catch (e) {
-      console.error('Email failed', e);
+    // Only invoke send-order-email directly for non-pending orders; Paystack webhook sends email once paid
+    if (insertedToSupabase && orderStatus !== 'pending') {
+      try {
+        console.log('Sending email for order', record.id);
+        const { data: emailData, error: emailError } = await supabase.functions.invoke('send-order-email', {
+          body: { order_id: record.id, type: 'purchase' }
+        });
+        console.log('Email result', emailData, emailError);
+      } catch (e) {
+        console.error('Email failed', e);
+      }
     }
 
     // Also record into Supabase `orders_history` table
-    try {
-      await supabase.from('orders_history').insert([
-        {
-          order_number: record.orderNumber,
-          user_email: record.userEmail,
-          user_id: record.buyerId || null,
-          buyer_name: record.buyerName,
-          item_bought: record.itemBought,
-          price: record.price,
-          quantity: record.quantity,
-          status: record.status,
-          delivery: record.delivery,
-          tracking_number: record.trackingNumber,
-        },
-      ]);
-    } catch (histErr) {
-      console.warn('orders_history insert notice:', histErr);
+    if (insertedToSupabase) {
+      try {
+        await supabase.from('orders_history').insert([
+          {
+            order_number: record.orderNumber,
+            user_email: record.userEmail,
+            user_id: record.buyerId || null,
+            buyer_name: record.buyerName,
+            item_bought: record.itemBought,
+            price: record.price,
+            quantity: record.quantity,
+            status: record.status,
+            delivery: record.delivery,
+            tracking_number: record.trackingNumber,
+          },
+        ]);
+      } catch (histErr) {
+        console.warn('orders_history insert notice:', histErr);
+      }
     }
-  } catch (e) {
+  } catch (e: any) {
+    insertErrorMessage = e?.message || 'Failed to insert order.';
     console.warn('[Supabase Orders] Insert error:', e);
+  }
+
+  if (!insertedToSupabase) {
+    return {
+      success: false,
+      orders: [],
+      order: record,
+      error: insertErrorMessage || 'Could not create order in database.',
+    };
   }
 
   // 2. If listing exists, update buyer info in `listings` table
@@ -582,16 +577,28 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
   const localOrders = getLocalOrders();
 
   try {
-    let query = supabase.from('orders').select('*').order('created_at', { ascending: false });
+    let data: any[] | null = null;
+    let error: any = null;
 
     if (userEmail && userEmail.trim()) {
       const cleanEmail = userEmail.trim().toLowerCase();
-      query = query.or(`buyer_email.ilike.${cleanEmail},user_email.ilike.${cleanEmail}`);
-    } else if (buyerId && buyerId !== 'guest') {
-      query = query.eq('buyer_id', buyerId);
-    }
+      const firstTry = await supabase
+        .from('orders')
+        .select('*')
+        .or(`buyer_email.ilike.${cleanEmail},user_email.ilike.${cleanEmail}`)
+        .order('created_at', { ascending: false });
 
-    const { data, error } = await query;
+      data = firstTry.data;
+      error = firstTry.error;
+    } else {
+      let query = supabase.from('orders').select('*').order('created_at', { ascending: false });
+      if (buyerId && buyerId !== 'guest') {
+        query = query.eq('buyer_id', buyerId);
+      }
+      const res = await query;
+      data = res.data;
+      error = res.error;
+    }
 
     if (!error && data && data.length > 0) {
       // Group rows by order_number to ensure multi-item cart purchases are 1 single order
@@ -655,13 +662,13 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
           invoiceNumber: first.invoice_number || orderNum.replace('PIN-', 'INV-'),
           listingId: first.listing_id,
           username: first.username || first.buyer_name || 'PinIn Buyer',
-          userEmail: first.user_email || first.buyer_email || '',
+          userEmail: first.user_email || first.buyer_email || first.email || '',
           buyerName: first.buyer_name || first.username || 'PinIn Buyer',
-          buyerEmail: first.buyer_email || first.user_email || '',
+          buyerEmail: first.buyer_email || first.user_email || first.email || '',
           buyerId: first.buyer_id,
           sellerName: first.seller_name || 'PinIn Verified Seller',
           sellerId: first.seller_id,
-          delivery: first.delivery || 'Standard Delivery',
+          delivery: first.delivery || first.delivery_address || 'Standard Delivery',
           deliveryEstimation: first.delivery_estimation || '2 to 5 days',
           recipientName: first.recipient_name,
           recipientPhone: first.recipient_phone,

@@ -38,6 +38,7 @@ import { SearchPage } from './components/SearchPage';
 import { PullToRefresh } from './components/PullToRefresh';
 import { Toast } from './components/Toast';
 import { DesktopFooter } from './components/DesktopFooter';
+import { PaymentSuccessPage } from './components/PaymentSuccessPage';
 import { InternetBanner } from './components/InternetBanner';
 import { OfflineScreen } from './components/OfflineScreen';
 import { Network } from '@capacitor/network';
@@ -587,7 +588,7 @@ export default function App() {
   };
 
   const HOME_BACK_ROUTES = useMemo(
-    () => new Set(['/categories', '/search', '/results', '/auth', '/login', '/register', '/cart', '/account']),
+    () => new Set(['/categories', '/search', '/results', '/auth', '/login', '/register', '/cart', '/account', '/payment-success']),
     []
   );
   const ACCOUNT_SETTINGS_BACK_ROUTES = useMemo(
@@ -1116,6 +1117,7 @@ export default function App() {
       '/auth': 'Sign In / Register - PinIn',
       '/login': 'Sign In - PinIn',
       '/register': 'Register - PinIn',
+      '/payment-success': 'Payment Successful - PinIn',
     };
     let title = pageTitles[location.pathname];
     if (!title && location.pathname.startsWith('/item/')) {
@@ -3482,6 +3484,16 @@ export default function App() {
                   onNavigateToSignIn={() => goTo('/login')}
                   onNavigateToRegister={() => goTo('/register')}
                   onSuccess={() => goTo('/login')}
+                />
+              }
+            />
+
+            <Route
+              path="/payment-success"
+              element={
+                <PaymentSuccessPage
+                  onGoHome={handleGoHome}
+                  onViewOrders={() => goTo('/account')}
                 />
               }
             />

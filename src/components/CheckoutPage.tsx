@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { ChevronLeft, Check, Plus } from 'lucide-react';
-import { CartItem, clearCart, removeFromCart } from '../services/cartService';
+import { ChevronLeft, Check, Plus, ExternalLink } from 'lucide-react';
+import { supabase } from '../supabaseClient';
+import { removeFromCart } from '../services/cartService';
+import type { CartItem } from '../services/cartService';
 import { createOrder, OrderRecord } from '../services/ordersService';
 import { recordListingAsBought } from '../services/listingStockService';
 import { UserAccount, DeliveryAddress } from '../types/furniture';
@@ -25,8 +27,6 @@ interface CheckoutPageProps {
   user?: UserAccount;
   onOrderSuccess: (order: OrderRecord) => void;
 }
-
-type PaymentMethod = 'Card' | 'EFT' | 'Capitec Pay' | 'Ozow';
 
 const SwipeableAddressCard: React.FC<{
   address: DeliveryAddress;
@@ -157,10 +157,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   deliveryFee = 0,
   onUpdateDeliveryAddress,
   user,
-  onOrderSuccess,
 }) => {
-  const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('Card');
-
   // Address list (maximum 3 addresses)
   const [addressList, setAddressList] = useState<DeliveryAddress[]>(() => {
     const saved = getAllSavedAddresses().slice(0, 3);
@@ -175,6 +172,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   const [isAddNewAddressOpen, setIsAddNewAddressOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [paystackRedirectUrl, setPaystackRedirectUrl] = useState<string | null>(null);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -182,7 +180,11 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   isAddNewAddressOpenRef.current = isAddNewAddressOpen;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setPaystackRedirectUrl(null);
+      setErrorMessage('');
+      return;
+    }
     return registerBackHandler(() => {
       if (isAddNewAddressOpenRef.current) {
         setIsAddNewAddressOpen(false);
@@ -238,7 +240,16 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
 
       const deliverySummary = `Delivery to: ${activeAddress.streetAddressLine1}${
         activeAddress.streetAddressLine2 ? `, ${activeAddress.streetAddressLine2}` : ''
-      }, ${activeAddress.cityTown}, ${activeAddress.province} (${activeAddress.postalCode}) [Method: ${selectedMethod}]`;
+      }, ${activeAddress.cityTown}, ${activeAddress.province} (${activeAddress.postalCode})`;
+      const deliveryAddressText = [
+        activeAddress.streetAddressLine1,
+        activeAddress.streetAddressLine2,
+        activeAddress.cityTown,
+        activeAddress.province,
+        activeAddress.postalCode,
+      ]
+        .filter(Boolean)
+        .join(', ');
 
       const totalQuantity = items.reduce((acc, i) => acc + (i.quantity || 1), 0);
 
@@ -257,6 +268,8 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         quantity: totalQuantity,
         deliveryFee: deliveryFee,
         delivery: deliverySummary,
+        deliveryAddressText,
+        status: 'pending',
         recipientName: activeAddress.recipientName || buyerDisplayName,
         recipientPhone: activeAddress.recipientPhone || '',
         streetAddressLine1: activeAddress.streetAddressLine1,
@@ -278,17 +291,81 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         })),
       });
 
-      if (res.success && res.order) {
-        items.forEach((i) => {
-          const targetId = i.listingId || i.id;
-          if (targetId) {
-            removeFromCart(targetId);
-            recordListingAsBought(targetId);
-          }
-        });
-        onOrderSuccess(res.order);
+      if (!res.success || !res.order?.id) {
+        setErrorMessage(res.error || 'Could not create your order. Please try again.');
+        return;
+      }
+
+      const checkoutEmail = (user?.email || buyerEmail).trim();
+      const { data: rawCheckoutData, error: checkoutError } = await supabase.functions.invoke('create-checkout', {
+        body: {
+          order_id: res.order.id,
+          email: checkoutEmail,
+          amount: res.order.price,
+        },
+      });
+
+      let checkoutData: { authorization_url?: string; reference?: string } | null = null;
+      if (typeof rawCheckoutData === 'string') {
+        try {
+          checkoutData = JSON.parse(rawCheckoutData);
+        } catch {
+          checkoutData = null;
+        }
       } else {
-        setErrorMessage(res.error || 'Payment failed. Please try again.');
+        checkoutData = rawCheckoutData;
+      }
+
+      if (checkoutError || !checkoutData?.authorization_url) {
+        setErrorMessage(
+          checkoutError?.message || 'Could not start Paystack checkout. Please try again.'
+        );
+        return;
+      }
+
+      if (checkoutData.reference) {
+        const { error: refUpdateError } = await supabase
+          .from('orders')
+          .update({ paystack_reference: checkoutData.reference })
+          .eq('id', res.order.id);
+        if (refUpdateError) {
+          console.warn('Could not update paystack_reference on order:', refUpdateError.message);
+        }
+      }
+
+      items.forEach((i) => {
+        const targetId = i.listingId || i.id;
+        if (targetId) {
+          removeFromCart(targetId);
+          recordListingAsBought(targetId);
+        }
+      });
+
+      try {
+        localStorage.setItem('pinin_has_ever_ordered', 'true');
+      } catch {}
+
+      const authUrl = String(checkoutData.authorization_url);
+      setPaystackRedirectUrl(authUrl);
+
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (inIframe) {
+        const link = document.createElement('a');
+        link.href = authUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        window.location.href = authUrl;
       }
     } catch (err: any) {
       setErrorMessage(err.message || 'An error occurred while processing payment.');
@@ -296,8 +373,6 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       setIsSubmitting(false);
     }
   };
-
-  const paymentMethodsList: PaymentMethod[] = ['Card', 'EFT', 'Capitec Pay', 'Ozow'];
 
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none">
@@ -440,42 +515,6 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
               </span>
             </button>
           </div>
-        </section>
-
-        {/* 7: Payments methods (card, eft, capitec pay, ozzow) */}
-        <section aria-label="Payment Methods" className="p-4 bg-white space-y-3">
-          <div className="text-xs font-black text-gray-900 uppercase tracking-wider">
-            Payment Methods
-          </div>
-
-          <div className="space-y-2">
-            {paymentMethodsList.map((method) => {
-              const isSelected = selectedMethod === method;
-              return (
-                <div
-                  key={method}
-                  onClick={() => setSelectedMethod(method)}
-                  className={`p-3 border rounded-lg flex items-center justify-between cursor-pointer transition-all ${
-                    isSelected
-                      ? 'border-[#2D8EDE] bg-blue-50/40 text-gray-900'
-                      : 'border-gray-200 hover:border-gray-300 bg-white text-gray-800'
-                  }`}
-                >
-                  <span className="text-xs font-bold">{method}</span>
-                  <div
-                    className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                      isSelected
-                        ? 'border-[#2D8EDE] bg-[#2D8EDE]'
-                        : 'border-gray-400 bg-white'
-                    }`}
-                  >
-                    {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
           {errorMessage && (
             <div className="p-2.5 bg-red-50 text-red-700 border border-red-200 rounded-lg text-xs font-bold">
               {errorMessage}
@@ -484,31 +523,25 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         </section>
       </main>
 
-      {/* Bottom Pinned Bar: 8 (Amount on left) & 7 (Pay with [selected method] on right) */}
+      {/* Bottom Pinned Bar: Pay Now button + Paystack caption */}
       <footer className="shrink-0 bg-white border-t border-gray-300 px-4 py-3 shadow-[0_-3px_10px_rgba(0,0,0,0.04)]">
-        <div className="w-full max-w-md md:max-w-7xl mx-auto flex items-center justify-between gap-4">
-          {/* 8: amount to be paid (just place amount only no words) */}
-          <div className="flex items-center">
-            <span className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-              R{totalAmount}
-            </span>
-          </div>
-
-          {/* 7: Pay with (the payment method selected) */}
+        <div className="w-full max-w-md md:max-w-7xl mx-auto flex flex-col items-center gap-2">
           <button
             type="button"
-            disabled={isSubmitting || !isAddressConfirmed || !activeAddress}
+            disabled={isSubmitting}
             onClick={handlePay}
-            className="flex-1 max-w-xs py-3.5 px-4 bg-[#2D8EDE] hover:bg-[#2579BE] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center text-center capitalize"
+            className="w-full py-3.5 px-4 bg-[#2D8EDE] hover:bg-[#2579BE] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center text-center"
           >
             {isSubmitting ? (
               <span>Processing...</span>
-            ) : !isAddressConfirmed ? (
-              <span>Confirm address first</span>
             ) : (
-              <span>Pay with {selectedMethod}</span>
+              <span>Pay Now - R {totalAmount}</span>
             )}
           </button>
+
+          <p className="text-[11px] font-medium text-gray-500 text-center">
+            Secure payment via Paystack • Visa • Mastercard • Bank Transfer
+          </p>
         </div>
       </footer>
 
@@ -536,6 +569,37 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         }}
         title="Add New Address"
       />
+
+      {/* Paystack Checkout Fallback Link Overlay (if new tab didn't auto-focus or inside preview iframe) */}
+      {paystackRedirectUrl && (
+        <div className="fixed inset-0 z-60 bg-white flex flex-col items-center justify-center p-6 text-center">
+          <div className="max-w-sm w-full space-y-4">
+            <h2 className="text-xl font-black text-gray-900">Complete Your Payment</h2>
+            <p className="text-xs text-gray-600">
+              Your order has been saved. Click below if Paystack did not open automatically.
+            </p>
+            <a
+              href={paystackRedirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3.5 px-4 bg-[#2D8EDE] hover:bg-[#2579BE] text-white font-black text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition-all"
+            >
+              <span>Continue to Paystack</span>
+              <ExternalLink className="w-4 h-4" />
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                setPaystackRedirectUrl(null);
+                onClose();
+              }}
+              className="w-full py-3 px-4 border border-gray-300 text-gray-800 font-bold text-xs rounded-xl hover:bg-gray-50 cursor-pointer"
+            >
+              Back to Cart
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
