@@ -5,6 +5,13 @@ const config: CapacitorConfig = {
   appName: 'PinIn',
   webDir: 'dist',
   backgroundColor: '#ffffff',
+  server: {
+    allowNavigation: [
+      'checkout.paystack.com',
+      '*.paystack.com',
+      '*.paystack.co',
+    ],
+  },
   plugins: {
     SplashScreen: {
       backgroundColor: '#ffffff',

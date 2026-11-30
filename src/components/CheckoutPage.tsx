@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { ChevronLeft, Check, Plus, ExternalLink } from 'lucide-react';
+import { ChevronLeft, Check, Plus } from 'lucide-react';
+import PaystackPop from '@paystack/inline-js';
+import { Browser } from '@capacitor/browser';
+import { Capacitor } from '@capacitor/core';
 import { supabase } from '../supabaseClient';
 import { removeFromCart } from '../services/cartService';
 import type { CartItem } from '../services/cartService';
@@ -157,6 +160,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   deliveryFee = 0,
   onUpdateDeliveryAddress,
   user,
+  onOrderSuccess,
 }) => {
   // Address list (maximum 3 addresses)
   const [addressList, setAddressList] = useState<DeliveryAddress[]>(() => {
@@ -172,20 +176,45 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   const [isAddNewAddressOpen, setIsAddNewAddressOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
-  const [paystackRedirectUrl, setPaystackRedirectUrl] = useState<string | null>(null);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
+  const onOrderSuccessRef = React.useRef(onOrderSuccess);
+  onOrderSuccessRef.current = onOrderSuccess;
   const isAddNewAddressOpenRef = React.useRef(isAddNewAddressOpen);
   isAddNewAddressOpenRef.current = isAddNewAddressOpen;
+  const paystackRef = React.useRef<PaystackPop | null>(null);
+  const isPaymentModalOpenRef = React.useRef<boolean>(false);
+  const customTabCleanupRef = React.useRef<(() => void) | null>(null);
+  const completedOrderIdsRef = React.useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!isOpen) {
-      setPaystackRedirectUrl(null);
       setErrorMessage('');
+      setIsSubmitting(false);
+      isPaymentModalOpenRef.current = false;
+      if (paystackRef.current) {
+        try {
+          paystackRef.current.cancelTransaction();
+        } catch {}
+        paystackRef.current = null;
+      }
+      if (customTabCleanupRef.current) {
+        customTabCleanupRef.current();
+        customTabCleanupRef.current = null;
+      }
       return;
     }
     return registerBackHandler(() => {
+      if (isPaymentModalOpenRef.current && paystackRef.current) {
+        try {
+          paystackRef.current.cancelTransaction();
+        } catch {}
+        isPaymentModalOpenRef.current = false;
+        paystackRef.current = null;
+        setIsSubmitting(false);
+        return true;
+      }
       if (isAddNewAddressOpenRef.current) {
         setIsAddNewAddressOpen(false);
         return true;
@@ -194,6 +223,21 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       return true;
     });
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (paystackRef.current) {
+        try {
+          paystackRef.current.cancelTransaction();
+        } catch {}
+        paystackRef.current = null;
+      }
+      if (customTabCleanupRef.current) {
+        customTabCleanupRef.current();
+        customTabCleanupRef.current = null;
+      }
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -305,7 +349,11 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         },
       });
 
-      let checkoutData: { authorization_url?: string; reference?: string } | null = null;
+      let checkoutData: {
+        authorization_url?: string;
+        reference?: string;
+        access_code?: string;
+      } | null = null;
       if (typeof rawCheckoutData === 'string') {
         try {
           checkoutData = JSON.parse(rawCheckoutData);
@@ -316,14 +364,38 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         checkoutData = rawCheckoutData;
       }
 
-      if (checkoutError || !checkoutData?.authorization_url) {
+      const extractAccessCode = (
+        payload: { access_code?: string; authorization_url?: string } | null
+      ): string | null => {
+        if (!payload) return null;
+        if (payload.access_code && typeof payload.access_code === 'string' && payload.access_code.trim()) {
+          return payload.access_code.trim();
+        }
+        if (payload.authorization_url && typeof payload.authorization_url === 'string') {
+          try {
+            const parsed = new URL(payload.authorization_url);
+            const segments = parsed.pathname.split('/').filter(Boolean);
+            const last = segments[segments.length - 1];
+            if (last) return last;
+          } catch {
+            const match = payload.authorization_url.match(/\/([^/?#]+)\/?(?:\?.*)?$/);
+            if (match?.[1]) return match[1];
+          }
+        }
+        return null;
+      };
+
+      const accessCode = extractAccessCode(checkoutData);
+
+      if (checkoutError || (!accessCode && !checkoutData?.authorization_url)) {
         setErrorMessage(
           checkoutError?.message || 'Could not start Paystack checkout. Please try again.'
         );
+        setIsSubmitting(false);
         return;
       }
 
-      if (checkoutData.reference) {
+      if (checkoutData?.reference) {
         const { error: refUpdateError } = await supabase
           .from('orders')
           .update({ paystack_reference: checkoutData.reference })
@@ -333,43 +405,159 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         }
       }
 
-      items.forEach((i) => {
-        const targetId = i.listingId || i.id;
-        if (targetId) {
-          removeFromCart(targetId);
-          recordListingAsBought(targetId);
-        }
-      });
+      const purchasedItemsSnapshot = [...items];
+      const createdOrder = res.order;
 
-      try {
-        localStorage.setItem('pinin_has_ever_ordered', 'true');
-      } catch {}
+      const completeOrderSuccess = () => {
+        if (completedOrderIdsRef.current.has(createdOrder.id)) return;
+        completedOrderIdsRef.current.add(createdOrder.id);
 
-      const authUrl = String(checkoutData.authorization_url);
-      setPaystackRedirectUrl(authUrl);
+        purchasedItemsSnapshot.forEach((i) => {
+          const targetId = i.listingId || i.id;
+          if (targetId) {
+            removeFromCart(targetId);
+            recordListingAsBought(targetId);
+          }
+        });
 
-      const inIframe = (() => {
         try {
-          return window.self !== window.top;
-        } catch {
-          return true;
-        }
-      })();
+          localStorage.setItem('pinin_has_ever_ordered', 'true');
+        } catch {}
 
-      if (inIframe) {
-        const link = document.createElement('a');
-        link.href = authUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } else {
-        window.location.href = authUrl;
+        setIsSubmitting(false);
+        onOrderSuccessRef.current({
+          ...createdOrder,
+          status: 'paid',
+        });
+      };
+
+      const openInAppCustomTabFallback = async (authUrl: string) => {
+        try {
+          if (customTabCleanupRef.current) {
+            customTabCleanupRef.current();
+            customTabCleanupRef.current = null;
+          }
+
+          let finished = false;
+          let pollInterval: number | null = null;
+          let listenerHandle: { remove: () => Promise<void> } | null = null;
+
+          const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            if (pollInterval !== null) {
+              window.clearInterval(pollInterval);
+              pollInterval = null;
+            }
+            if (listenerHandle) {
+              listenerHandle.remove().catch(() => {});
+              listenerHandle = null;
+            }
+            customTabCleanupRef.current = null;
+          };
+
+          customTabCleanupRef.current = cleanup;
+
+          const checkIfOrderPaid = async (): Promise<boolean> => {
+            try {
+              const { data: orderRow } = await supabase
+                .from('orders')
+                .select('status')
+                .eq('id', createdOrder.id)
+                .maybeSingle();
+              if (orderRow && String(orderRow.status || '').toLowerCase() === 'paid') {
+                cleanup();
+                Browser.close().catch(() => {});
+                completeOrderSuccess();
+                return true;
+              }
+            } catch {}
+            return false;
+          };
+
+          pollInterval = window.setInterval(() => {
+            checkIfOrderPaid();
+          }, 2500);
+
+          listenerHandle = await Browser.addListener('browserFinished', async () => {
+            const paid = await checkIfOrderPaid();
+            cleanup();
+            if (!paid) {
+              setIsSubmitting(false);
+            }
+          });
+
+          await Browser.open({
+            url: authUrl,
+            presentationStyle: 'popover',
+            toolbarColor: '#2D8EDE',
+          });
+        } catch (browserErr: any) {
+          setIsSubmitting(false);
+          setErrorMessage(
+            browserErr?.message || 'Could not open payment screen. Please try again.'
+          );
+        }
+      };
+
+      if (accessCode) {
+        try {
+          const paystack = new PaystackPop();
+          paystackRef.current = paystack;
+          isPaymentModalOpenRef.current = true;
+
+          paystack.resumeTransaction(accessCode, {
+            onLoad: () => {
+              setIsSubmitting(false);
+            },
+            onSuccess: () => {
+              isPaymentModalOpenRef.current = false;
+              paystackRef.current = null;
+              completeOrderSuccess();
+            },
+            onCancel: () => {
+              isPaymentModalOpenRef.current = false;
+              paystackRef.current = null;
+              setIsSubmitting(false);
+            },
+            onError: (err) => {
+              isPaymentModalOpenRef.current = false;
+              paystackRef.current = null;
+              if (Capacitor.isNativePlatform() && checkoutData?.authorization_url) {
+                openInAppCustomTabFallback(String(checkoutData.authorization_url));
+              } else {
+                setIsSubmitting(false);
+                setErrorMessage(
+                  err?.message || 'Payment could not be loaded. Please try again.'
+                );
+              }
+            },
+          });
+          return;
+        } catch (inlineErr: any) {
+          isPaymentModalOpenRef.current = false;
+          paystackRef.current = null;
+          if (Capacitor.isNativePlatform() && checkoutData?.authorization_url) {
+            await openInAppCustomTabFallback(String(checkoutData.authorization_url));
+            return;
+          }
+          setErrorMessage(
+            inlineErr?.message || 'Could not open Paystack checkout. Please try again.'
+          );
+          setIsSubmitting(false);
+          return;
+        }
       }
+
+      if (Capacitor.isNativePlatform() && checkoutData?.authorization_url) {
+        await openInAppCustomTabFallback(String(checkoutData.authorization_url));
+        return;
+      }
+
+      setErrorMessage('Could not initialize in-app Paystack checkout. Please try again.');
+      setIsSubmitting(false);
     } catch (err: any) {
       setErrorMessage(err.message || 'An error occurred while processing payment.');
-    } finally {
       setIsSubmitting(false);
     }
   };
@@ -569,37 +757,6 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         }}
         title="Add New Address"
       />
-
-      {/* Paystack Checkout Fallback Link Overlay (if new tab didn't auto-focus or inside preview iframe) */}
-      {paystackRedirectUrl && (
-        <div className="fixed inset-0 z-60 bg-white flex flex-col items-center justify-center p-6 text-center">
-          <div className="max-w-sm w-full space-y-4">
-            <h2 className="text-xl font-black text-gray-900">Complete Your Payment</h2>
-            <p className="text-xs text-gray-600">
-              Your order has been saved. Click below if Paystack did not open automatically.
-            </p>
-            <a
-              href={paystackRedirectUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-3.5 px-4 bg-[#2D8EDE] hover:bg-[#2579BE] text-white font-black text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition-all"
-            >
-              <span>Continue to Paystack</span>
-              <ExternalLink className="w-4 h-4" />
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                setPaystackRedirectUrl(null);
-                onClose();
-              }}
-              className="w-full py-3 px-4 border border-gray-300 text-gray-800 font-bold text-xs rounded-xl hover:bg-gray-50 cursor-pointer"
-            >
-              Back to Cart
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
