@@ -23,6 +23,7 @@ import { ListingDetailPage } from './components/ListingDetailPage';
 import { CartPage } from './components/CartPage';
 import { SavedItemsPage } from './components/SavedItemsPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
+import { LegalPage } from './components/LegalPage';
 import { ContactUsPage } from './components/ContactUsPage';
 import { DeleteAccountPage } from './components/DeleteAccountPage';
 import { EditProfilePage } from './components/EditProfilePage';
@@ -635,7 +636,7 @@ export default function App() {
         }
       } else if (
         ACCOUNT_BACK_ROUTES.has(prevPath) ||
-        ((prevPath === '/privacy' || prevPath === '/contact') && prevParams.get('from') === 'account')
+        ((prevPath === '/privacy' || prevPath === '/contact' || prevPath === '/legal') && prevParams.get('from') === 'account')
       ) {
         if (currentPath !== '/account') {
           setDirection(-1);
@@ -1112,6 +1113,7 @@ export default function App() {
       '/edit-profile': 'Edit Profile - PinIn',
       '/delete-account': 'Delete Account - PinIn',
       '/saved': 'Saved Items - PinIn',
+      '/legal': 'Legal - PinIn',
       '/privacy': 'Privacy Policy - PinIn',
       '/contact': 'Contact Us - PinIn',
       '/auth': 'Sign In / Register - PinIn',
@@ -3291,8 +3293,8 @@ export default function App() {
                   onOpenDeleteAccount={() => goTo('/delete-account')}
                   onOpenEditProfile={() => goTo('/edit-profile')}
                   onOpenSavedItems={() => goTo('/saved')}
-                  onOpenPolicies={() => goTo('/privacy?from=account')}
-                  onOpenPrivacyPolicy={() => goTo('/privacy?from=account')}
+                  onOpenPolicies={() => goTo('/legal?from=account')}
+                  onOpenPrivacyPolicy={() => goTo('/legal?from=account')}
                   onOpenContactUs={() => goTo('/contact?from=account')}
                   onOpenAuth={handleOpenAuth}
                   onSignOut={handleToggleAuth}
@@ -3371,6 +3373,23 @@ export default function App() {
               path="/privacy"
               element={
                 <PrivacyPolicyPage
+                  isOpen={true}
+                  onClose={() => {
+                    if (new URLSearchParams(location.search).get('from') === 'account') {
+                      goTo('/account', -1);
+                    } else {
+                      goBack('/');
+                    }
+                  }}
+                />
+              }
+            />
+
+            {/* 13b. Legal Page */}
+            <Route
+              path="/legal"
+              element={
+                <LegalPage
                   isOpen={true}
                   onClose={() => {
                     if (new URLSearchParams(location.search).get('from') === 'account') {

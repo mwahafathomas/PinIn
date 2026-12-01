@@ -384,7 +384,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 <p className="text-xs sm:text-sm font-bold text-gray-900">Saved Items</p>
               </button>
 
-              {/* 9. Policies */}
+              {/* 9. Legal */}
               <button
                 type="button"
                 onClick={() => {
@@ -393,7 +393,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 }}
                 className="w-full flex items-center justify-between py-3.5 px-2 hover:bg-gray-50 text-gray-800 text-left transition-colors cursor-pointer"
               >
-                <p className="text-xs sm:text-sm font-bold text-gray-900">Policies</p>
+                <p className="text-xs sm:text-sm font-bold text-gray-900">Legal</p>
               </button>
 
               {/* 10. Contact Us */}
