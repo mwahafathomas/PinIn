@@ -87,7 +87,7 @@ export const HelpSupportPage: React.FC<HelpSupportPageProps> = ({
   // =========================================================================
   if (selectedCategory) {
     return (
-      <div className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none animate-in fade-in duration-150">
+      <div className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none animate-in slide-in-from-right duration-200">
         {/* Top Header Bar */}
         <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200">
           <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between relative">
@@ -101,25 +101,16 @@ export const HelpSupportPage: React.FC<HelpSupportPageProps> = ({
               <ChevronLeft className="w-6 h-6 stroke-[2.5] text-[#2D8EDE]" />
             </button>
 
-            {/* App Name (PinIn) right in the center */}
+            {/* Selected category topic in the center */}
             <div className="absolute left-1/2 -translate-x-1/2">
-              <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-                Pin<span className="text-[#2D8EDE]">In</span>
+              <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+                {selectedCategory}
               </span>
             </div>
 
             <div className="w-8" aria-hidden="true" />
           </div>
         </header>
-
-        {/* Category Subheader Bar */}
-        <div className="shrink-0 w-full bg-white border-b border-gray-200">
-          <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 py-3.5">
-            <h1 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">
-              {selectedCategory}
-            </h1>
-          </div>
-        </div>
 
         {/* Questions and Answers Content */}
         <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-4">
@@ -195,25 +186,16 @@ export const HelpSupportPage: React.FC<HelpSupportPageProps> = ({
             <ChevronLeft className="w-6 h-6 stroke-[2.5] text-[#2D8EDE]" />
           </button>
 
-          {/* 2: App Name (PinIn) right in the center */}
+          {/* Words "Help & support" in the center */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Help &amp; support
             </span>
           </div>
 
           <div className="w-8" aria-hidden="true" />
         </div>
       </header>
-
-      {/* 3: Words "Help & Support" (Subheader bar as drawn in layout) */}
-      <div className="shrink-0 w-full bg-white border-b border-gray-200">
-        <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 py-3.5 text-left">
-          <h1 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">
-            Help &amp; Support
-          </h1>
-        </div>
-      </div>
 
       {/* Main Content Area: Items 4 to 10 as clean text list with grey dividers */}
       <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-2">

@@ -330,7 +330,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
     }
 
     if (!selectedSize) {
-      setFeedbackToast({ message: 'select option', type: 'warning' });
+      setFeedbackToast({ message: 'select size', type: 'warning' });
       setTimeout(() => {
         setFeedbackToast(null);
       }, 2500);
@@ -367,7 +367,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
     }
 
     if (!selectedSize) {
-      setFeedbackToast({ message: 'select option', type: 'warning' });
+      setFeedbackToast({ message: 'select size', type: 'warning' });
       setTimeout(() => {
         setFeedbackToast(null);
       }, 2500);
@@ -429,9 +429,9 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
             <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
-          <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+          <div className="absolute left-1/2 -translate-x-1/2 max-w-[200px] sm:max-w-xs truncate px-2 text-center">
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans truncate block">
+              {item.title}
             </span>
           </div>
 
@@ -619,18 +619,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
               </p>
             </div>
 
-            {/* Product Information (Clean, with grey divider) */}
-            {item.productInformation && item.productInformation.trim() !== '' && (
-              <div className="py-4 border-b border-gray-200 space-y-2">
-                <h2 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
-                  <Info className="w-4 h-4 text-[#2D8EDE]" />
-                  <span>Product Information</span>
-                </h2>
-                <div className="text-xs sm:text-sm text-gray-700 leading-relaxed font-medium whitespace-pre-line pt-1">
-                  {item.productInformation}
-                </div>
-              </div>
-            )}
+
           </div>
 
           {/* Right Column: Title, Price, Details, and Seller Info */}
@@ -692,9 +681,9 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
               </div>
 
               {/* Value Highlights */}
-              <div className="grid grid-cols-2 gap-2 pt-2">
+              <div className="pt-2">
                 <div
-                  className={`text-white text-xs font-extrabold py-2 px-2.5 rounded-lg shadow-xs flex items-center justify-center text-center ${
+                  className={`w-full text-white text-xs font-extrabold py-2 px-2.5 rounded-lg shadow-xs flex items-center justify-center text-center ${
                     isItemInStock ? 'bg-[#2D8EDE]' : 'bg-gray-600'
                   }`}
                 >
@@ -705,9 +694,6 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
                       ? item.stockType.charAt(0).toUpperCase() + item.stockType.slice(1)
                       : 'Made to order'
                     : 'Out of stock'}
-                </div>
-                <div className="bg-[#2D8EDE] text-white text-xs font-extrabold py-2 px-2.5 rounded-lg shadow-xs flex items-center justify-center text-center">
-                  Returns
                 </div>
               </div>
 
@@ -904,14 +890,14 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
                 type="button"
                 onClick={() => setIsReportModalOpen(false)}
                 aria-label="Go back"
-                className="p-2 -ml-2 rounded-lg text-gray-900 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50/50 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
               >
                 <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
               </button>
 
               <div className="absolute left-1/2 -translate-x-1/2">
-                <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-                  Pin<span className="text-[#2D8EDE]">In</span>
+                <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+                  Report listing
                 </span>
               </div>
 
@@ -922,9 +908,6 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
           {/* Full Page Body */}
           <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-5 py-6 space-y-6">
             <div className="space-y-1">
-              <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-                Report Listing
-              </h1>
               <p className="text-xs text-gray-500 font-medium">
                 Please select why you are reporting "{item.title}":
               </p>

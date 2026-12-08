@@ -233,10 +233,9 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
             <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
-          {/* 2: app name */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              {step === 20 || step === 30 ? 'Select return' : 'Returns'}
             </span>
           </div>
 
@@ -253,10 +252,6 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
           <main className="flex-1 overflow-y-auto px-5 py-6 space-y-6">
             {/* 3: place the words "Steps" */}
             <div className="space-y-4">
-              <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-                Steps
-              </h1>
-
               {/* Steps List */}
               <div className="space-y-3.5">
                 {/* Step 1 */}
@@ -359,12 +354,6 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
       {/* ========================================================================= */}
       {step === 20 && (
         <div className="flex-1 flex flex-col justify-between overflow-hidden w-full max-w-md md:max-w-3xl mx-auto">
-          {/* 3: place words "Select return" in title strip */}
-          <div className="shrink-0 border-b border-gray-300 bg-gray-50/70 px-5 py-3">
-            <h1 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
-              Select return
-            </h1>
-          </div>
 
           {/* List of items that were bought in the app (only delivered items eligible for return) */}
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">

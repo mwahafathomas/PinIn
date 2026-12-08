@@ -76,9 +76,11 @@ import {
   markConversationMessagesAsReadInDb,
 } from './services/messagesService';
 import { formatDisplayName } from './utils/formatUtils';
+import { BLANK_WHITE_IMAGE } from './utils/imageOptimizer';
 import { submitListingReport } from './services/reportsService';
 import {
   fetchUserSavedListingIds,
+  fetchUserSavedItems,
   getLocalSavedItemIds,
   saveListingForUser,
   removeSavedListingForUser,
@@ -730,6 +732,7 @@ export default function App() {
     return localConvs && localConvs.length > 0 ? localConvs : INITIAL_CONVERSATIONS;
   });
   const [notifications, setNotifications] = useState<NotificationItem[]>(() => getStoredNotifications());
+  const [savedItemImages, setSavedItemImages] = useState<Record<string, string>>({});
   const [registeredUsers, setRegisteredUsers] = useState<AppUserOption[]>([]);
 
   // Geolocation & Distance State (Active only if user allowed tracking)
@@ -957,6 +960,23 @@ export default function App() {
     };
   }, []);
 
+  // 12-second offline timer: if internet goes off while in app and 12s pass, show offline screen page
+  useEffect(() => {
+    let timer: number | null = null;
+    if (!isOnline) {
+      timer = window.setTimeout(() => {
+        if (!navigator.onLine) {
+          setIsInitialLaunchOffline(true);
+        }
+      }, 12000);
+    } else {
+      setIsInitialLaunchOffline(false);
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [isOnline]);
+
   // Android hardware back button handling via @capacitor/app
   const lastBackPressTimeRef = useRef<number>(0);
   const isMenuOpenRef = useRef(isMenuOpen);
@@ -1042,6 +1062,11 @@ export default function App() {
 
       // 8. Pages that MUST ALWAYS return directly to Home page (clearing search & filters)
       if (HOME_BACK_ROUTES.has(currentPath)) {
+        if (currentPath === '/results' && searchParams.get('from') === 'categories') {
+          setDirection(-1);
+          navigate('/categories', { replace: true });
+          return;
+        }
         handleGoHomeRef.current();
         return;
       }
@@ -1367,9 +1392,15 @@ export default function App() {
           }
         });
 
-        fetchUserSavedListingIds(session.user.id).then((savedIds) => {
-          if (savedIds) {
-            setUser((prev) => ({ ...prev, savedItemIds: savedIds }));
+        fetchUserSavedItems(session.user.id).then((savedItemsData) => {
+          if (savedItemsData && Array.isArray(savedItemsData)) {
+            const ids = savedItemsData.map((s) => s.listing_id);
+            const imgMap: Record<string, string> = {};
+            savedItemsData.forEach((s) => {
+              if (s.image_url) imgMap[s.listing_id] = s.image_url;
+            });
+            setUser((prev) => ({ ...prev, savedItemIds: ids }));
+            setSavedItemImages(imgMap);
           }
         });
 
@@ -1452,9 +1483,15 @@ export default function App() {
           }
         });
 
-        fetchUserSavedListingIds(session.user.id).then((savedIds) => {
-          if (savedIds) {
-            setUser((prev) => ({ ...prev, savedItemIds: savedIds }));
+        fetchUserSavedItems(session.user.id).then((savedItemsData) => {
+          if (savedItemsData && Array.isArray(savedItemsData)) {
+            const ids = savedItemsData.map((s) => s.listing_id);
+            const imgMap: Record<string, string> = {};
+            savedItemsData.forEach((s) => {
+              if (s.image_url) imgMap[s.listing_id] = s.image_url;
+            });
+            setUser((prev) => ({ ...prev, savedItemIds: ids }));
+            setSavedItemImages(imgMap);
           }
         });
 
@@ -1632,8 +1669,16 @@ export default function App() {
         () => {
           supabase.auth.getSession().then(({ data: { session } }) => {
             if (session?.user?.id) {
-              fetchUserSavedListingIds(session.user.id).then((savedIds) => {
-                if (savedIds) setUser((prev) => ({ ...prev, savedItemIds: savedIds }));
+              fetchUserSavedItems(session.user.id).then((savedItemsData) => {
+                if (savedItemsData && Array.isArray(savedItemsData)) {
+                  const ids = savedItemsData.map((s) => s.listing_id);
+                  const imgMap: Record<string, string> = {};
+                  savedItemsData.forEach((s) => {
+                    if (s.image_url) imgMap[s.listing_id] = s.image_url;
+                  });
+                  setUser((prev) => ({ ...prev, savedItemIds: ids }));
+                  setSavedItemImages(imgMap);
+                }
               });
             }
           });
@@ -2371,15 +2416,15 @@ export default function App() {
       sessionStorage.clear();
       setUser(INITIAL_USER);
 
-      // 3. Redirect to login
-      window.location.href = '/login';
+      // 3. Redirect to home
+      window.location.href = '/';
     } catch (e) {
       console.error(e);
       // Force clear even if error
       localStorage.clear();
       sessionStorage.clear();
       setUser(INITIAL_USER);
-      window.location.href = '/login';
+      window.location.href = '/';
     }
   };
 
@@ -2750,8 +2795,16 @@ export default function App() {
   }, [notifications, user.isLoggedIn, user.id]);
 
   const savedFurnitureList = useMemo(() => {
-    return furnitureList.filter((item) => user.savedItemIds.includes(item.id));
-  }, [furnitureList, user.savedItemIds]);
+    return furnitureList
+      .filter((item) => user.savedItemIds.includes(item.id))
+      .map((item) => {
+        const snapImg = savedItemImages[item.id] || localStorage.getItem(`pinin_saved_img_${user.id}_${item.id}`);
+        return {
+          ...item,
+          imageUrl: snapImg || item.imageUrl || BLANK_WHITE_IMAGE,
+        };
+      });
+  }, [furnitureList, user.savedItemIds, savedItemImages, user.id]);
 
   const userListings = useMemo(() => {
     const listMap = new Map<string, FurnitureItem>();
@@ -3161,7 +3214,7 @@ export default function App() {
                         categories: chosenList,
                         category: chosenList.length === 0 ? 'all' : chosenList.join(', '),
                       }));
-                      goTo('/results');
+                      goTo('/results?from=categories');
                     } else {
                       const chosenList = allSelected && allSelected.length > 0 ? allSelected : subItem ? [subItem] : [];
                       const targetGender = (groupId || '').toLowerCase().trim();
@@ -3188,7 +3241,7 @@ export default function App() {
                           gender: targetGender || undefined,
                         }));
                       }
-                      goTo('/results');
+                      goTo('/results?from=categories');
                     }
                   }}
                   onOpenMessages={() => goTo('/messages')}
@@ -3215,7 +3268,14 @@ export default function App() {
               element={
                 <FilterResultsPage
                   isOpen={true}
-                  onClose={handleGoHome}
+                  onClose={() => {
+                    const searchParams = new URLSearchParams(location.search);
+                    if (searchParams.get('from') === 'categories') {
+                      goTo('/categories', -1);
+                    } else {
+                      handleGoHome();
+                    }
+                  }}
                   items={filteredFurniture}
                   filters={filters}
                   appliedCount={appliedFiltersCount}

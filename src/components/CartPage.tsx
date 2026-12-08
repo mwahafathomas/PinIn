@@ -7,8 +7,11 @@ import {
   CheckCircle,
   Check,
   AlertCircle,
+  Home,
+  LayoutGrid,
+  User,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   getCartItems,
   removeFromCart,
@@ -25,7 +28,7 @@ import {
   DeliveryMethodOption,
 } from '../services/deliveryMethodsService';
 import { UserAccount, DeliveryAddress } from '../types/furniture';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getOptimizedImageUrl, BLANK_WHITE_IMAGE } from '../utils/imageOptimizer';
 import {
   DeliveryAddressPage,
   getSavedDeliveryAddress,
@@ -63,6 +66,7 @@ const SwipeableCartCard: React.FC<{
 
   const itemId = item.listingId || item.id;
   const inStock = isListingInStock({ id: item.listingId, title: item.title });
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
   return (
     <div className="relative overflow-hidden rounded-2xl group select-none">
@@ -137,8 +141,11 @@ const SwipeableCartCard: React.FC<{
           aria-label={`View listing for ${item.title}`}
         >
           <img
-            src={getOptimizedImageUrl(item.imageUrl, { width: 140, quality: 75, format: 'webp' })}
+            src={isOffline ? BLANK_WHITE_IMAGE : getOptimizedImageUrl(item.imageUrl, { width: 140, quality: 75, format: 'webp' })}
             alt={item.title}
+            onError={(e) => {
+              e.currentTarget.src = BLANK_WHITE_IMAGE;
+            }}
             className="w-18 h-18 rounded-none object-cover border border-gray-200 hover:opacity-90 active:scale-95 transition-all"
           />
         </button>
@@ -225,6 +232,7 @@ export const CartPage: React.FC<CartPageProps> = ({
   onClose,
   user,
   onGoHome,
+  onOpenCategories,
   onOpenAccount,
   onOpenAuth,
   onSelectItem,
@@ -243,12 +251,17 @@ export const CartPage: React.FC<CartPageProps> = ({
   const [placedOrder, setPlacedOrder] = useState<OrderRecord | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [showAddressRequiredToast, setShowAddressRequiredToast] = useState(false);
 
-
+  // Selected items state for checkboxes (default all selected)
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>(() =>
+    getCartItems().map((i) => i.listingId || i.id)
+  );
 
   useEffect(() => {
     if (isOpen) {
+      const currentItems = getCartItems();
+      setItems(currentItems);
+      setSelectedItemIds(currentItems.map((i) => i.listingId || i.id));
       setIsLoading(true);
       fetchDeliveryMethods().then((res) => {
         if (res && res.length > 0) {
@@ -258,104 +271,77 @@ export const CartPage: React.FC<CartPageProps> = ({
 
       const timer = setTimeout(() => {
         setIsLoading(false);
-      }, 500);
-
-      const saved = getSavedDeliveryAddress();
-      if (saved) {
-        setCurrentAddress(saved);
-        setDeliveryAddress(
-          `${saved.streetAddressLine1}${saved.streetAddressLine2 ? `, ${saved.streetAddressLine2}` : ''}, ${saved.cityTown}, ${saved.province}`
-        );
-        if (!buyerName && saved.recipientName) {
-          setBuyerName(saved.recipientName);
-        }
-      }
-
+      }, 600);
       return () => clearTimeout(timer);
     }
   }, [isOpen]);
 
-  // Subscribe to live cart changes
   useEffect(() => {
-    const unsubscribe = subscribeToCart((updated) => {
-      setItems(updated);
+    const unsub = subscribeToCart(() => {
+      const currentItems = getCartItems();
+      setItems(currentItems);
+      setSelectedItemIds((prev) => {
+        const currentIds = new Set(currentItems.map((i) => i.listingId || i.id));
+        const filteredPrev = prev.filter((id) => currentIds.has(id));
+        if (filteredPrev.length === 0 && currentItems.length > 0) {
+          return currentItems.map((i) => i.listingId || i.id);
+        }
+        return filteredPrev;
+      });
     });
-    return unsubscribe;
+    return unsub;
   }, []);
-
-  // Update pre-filled info if user changes
-  useEffect(() => {
-    if (user?.isLoggedIn) {
-      if (!buyerName) setBuyerName(user.surname ? `${user.name} ${user.surname}` : user.name);
-      if (!buyerEmail) setBuyerEmail(user.email || '');
-      if (!deliveryAddress && user.location) setDeliveryAddress(user.location);
-    }
-  }, [user]);
-
-  const [unselectedItemIds, setUnselectedItemIds] = useState<Set<string>>(new Set());
-
-  const handleToggleSelect = (id: string) => {
-    setUnselectedItemIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const selectedItems = items.filter((item) => !unselectedItemIds.has(item.listingId || item.id));
-  const allSelected = items.length > 0 && selectedItems.length === items.length;
-
-  const handleToggleSelectAll = () => {
-    if (allSelected) {
-      setUnselectedItemIds(new Set(items.map((i) => i.listingId || i.id)));
-    } else {
-      setUnselectedItemIds(new Set());
-    }
-  };
 
   if (!isOpen) return null;
 
-  const subtotal = selectedItems.reduce((acc, i) => acc + (Number(i.price) || 0) * (i.quantity || 1), 0);
-  const isDeliveryFree = subtotal > 500;
-  const doorToDoorMethod = deliveryMethods.find((dm) => dm.name.toLowerCase().includes('door')) || deliveryMethods[0] || { price: 60 };
-  const doorToDoorPrice = doorToDoorMethod ? doorToDoorMethod.price : 60;
-  const deliveryFee = isDeliveryFree ? 0 : doorToDoorPrice;
-  const grandTotal = subtotal + deliveryFee;
-  const hasAddress = Boolean(
-    currentAddress &&
-      currentAddress.streetAddressLine1 &&
-      currentAddress.streetAddressLine1.trim().length > 0 &&
-      currentAddress.cityTown &&
-      currentAddress.cityTown.trim().length > 0
+  const handleToggleSelect = (id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
+    );
+  };
+
+  const selectedItems = items.filter((i) => selectedItemIds.includes(i.listingId || i.id));
+  const allSelected = selectedItems.length === items.length && items.length > 0;
+
+  const handleToggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedItemIds([]);
+    } else {
+      setSelectedItemIds(items.map((i) => i.listingId || i.id));
+    }
+  };
+
+  const selectedSubtotal = selectedItems.reduce(
+    (sum, item) => sum + (Number(item.price) || 0) * (item.quantity || 1),
+    0
   );
 
+  const matchedMethodObj = deliveryMethods.find((m) => m.name === selectedDeliveryMethod);
+  const deliveryFee = matchedMethodObj ? matchedMethodObj.fee : 0;
+  const hasAddress = Boolean(currentAddress && currentAddress.streetAddressLine1);
+
   return (
-    <div className="fixed inset-0 z-50 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans">
-      {/* Header */}
-      <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200 shadow-xs">
-        <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 md:px-6 lg:px-8 h-14 flex items-center justify-between relative">
+    <div className="fixed inset-0 z-50 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none">
+      {/* Top Header Bar */}
+      <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200">
+        <div className="w-full max-w-md md:max-w-3xl mx-auto px-4 h-14 flex items-center justify-between relative">
           <button
             type="button"
             onClick={onClose}
             aria-label="Go back"
-            className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+            className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
           >
             <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Cart
             </span>
           </div>
 
           <div className="flex items-center gap-1 text-xs font-bold text-gray-700">
             <ShoppingCart className="w-4 h-4 text-[#2D8EDE]" />
-            <span>Cart</span>
           </div>
         </div>
       </header>
@@ -363,14 +349,12 @@ export const CartPage: React.FC<CartPageProps> = ({
       {/* Main Body */}
       <main className="flex-1 w-full max-w-md md:max-w-3xl mx-auto overflow-y-auto px-4 md:px-6 py-4 pb-12 flex flex-col">
         {placedOrder ? (
-          /* Order Success View - cleanly rendered without surrounding box */
+          /* Order Success View */
           <div className="p-4 md:p-6 text-center space-y-6 animate-in zoom-in-95 duration-200 my-auto w-full max-w-sm mx-auto">
-            {/* 1. Successful Icon (make it blue) */}
             <div className="w-20 h-20 rounded-full bg-blue-50 text-[#2D8EDE] flex items-center justify-center mx-auto shadow-xs">
               <CheckCircle className="w-12 h-12 stroke-[2.5]" />
             </div>
 
-            {/* 2 & 3: Order placed successfully (black) & Thank you for your order */}
             <div className="space-y-1.5">
               <h1 className="text-xl md:text-2xl font-black text-black">
                 Order placed successfully
@@ -380,7 +364,6 @@ export const CartPage: React.FC<CartPageProps> = ({
               </p>
             </div>
 
-            {/* 4 & 5: Continue shopping & Track order buttons */}
             <div className="flex flex-col gap-2.5 pt-4 max-w-xs mx-auto w-full">
               <button
                 type="button"
@@ -396,7 +379,11 @@ export const CartPage: React.FC<CartPageProps> = ({
                 type="button"
                 onClick={() => {
                   setPlacedOrder(null);
-                  onOpenAccount();
+                  if (typeof window !== 'undefined') {
+                    window.location.href = '/account?modal=my-orders';
+                  } else {
+                    onOpenAccount();
+                  }
                 }}
                 className="w-full py-3.5 px-4 bg-white border border-gray-300 text-gray-900 font-extrabold text-sm rounded-xl hover:bg-gray-50 transition-colors cursor-pointer"
               >
@@ -405,7 +392,6 @@ export const CartPage: React.FC<CartPageProps> = ({
             </div>
           </div>
         ) : isLoading ? (
-          /* Shimmer Skeleton Loader for Cart Page */
           <div className="space-y-4 animate-pulse mt-2">
             <div className="h-12 w-full bg-gray-200 rounded-2xl" />
             <div className="space-y-3">
@@ -415,18 +401,13 @@ export const CartPage: React.FC<CartPageProps> = ({
                   <div className="flex-1 space-y-2">
                     <div className="h-4 w-3/4 bg-gray-200 rounded" />
                     <div className="h-3 w-1/3 bg-gray-200 rounded" />
-                    <div className="flex justify-between items-center pt-1">
-                      <div className="h-4 w-1/4 bg-gray-200 rounded" />
-                      <div className="h-6 w-16 bg-gray-200 rounded-lg" />
-                    </div>
                   </div>
                 </div>
               ))}
             </div>
-            <div className="h-28 w-full bg-gray-200 rounded-2xl" />
           </div>
         ) : items.length === 0 ? (
-          /* Empty Cart State without surrounding boxes */
+          /* Empty Cart State */
           <div className="p-8 text-center space-y-4 mt-6 my-auto">
             <div className="w-16 h-16 rounded-full bg-blue-50 text-[#2D8EDE] flex items-center justify-center mx-auto">
               <ShoppingCart className="w-8 h-8 stroke-[1.8]" />
@@ -448,9 +429,7 @@ export const CartPage: React.FC<CartPageProps> = ({
         ) : (
           /* Active Cart Form */
           <div className="flex-1 flex flex-col min-h-0">
-            {/* Scrollable Cart Content: Items, Delivery Address, Delivery Methods, Price Summary */}
             <div className="flex-1 overflow-y-auto px-1 py-2 space-y-5">
-              {/* Items List */}
               <div className="space-y-3 pb-3">
                 <div className="flex items-center justify-between pb-2 border-b border-gray-200">
                   <button
@@ -468,131 +447,111 @@ export const CartPage: React.FC<CartPageProps> = ({
                     >
                       {allSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                     </div>
-                    <h2 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
-                      <span>Items in Cart</span>
-                      <span className="text-gray-400 font-medium">({selectedItems.length}/{items.length})</span>
-                    </h2>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => clearCart()}
-                    className="text-[11px] font-bold text-[#2D8EDE] hover:text-[#2579BE] cursor-pointer"
-                  >
-                    Clear all
+                    <span className="text-xs font-black text-gray-900 uppercase tracking-wider">
+                      Select All ({items.length})
+                    </span>
                   </button>
                 </div>
 
-                <div className="divide-y divide-gray-200">
-                  {items.map((item) => {
-                    const id = item.listingId || item.id;
-                    const isSelected = !unselectedItemIds.has(id);
-                    return (
-                      <SwipeableCartCard
-                        key={id}
-                        item={item}
-                        isSelected={isSelected}
-                        onToggleSelect={handleToggleSelect}
-                        onSelectItem={onSelectItem}
-                        onUpdateQuantity={updateCartQuantity}
-                        onRemove={removeFromCart}
-                      />
-                    );
-                  })}
-                </div>
+                {items.map((item) => {
+                  const itemId = item.listingId || item.id;
+                  const isSelected = selectedItemIds.includes(itemId);
+                  return (
+                    <SwipeableCartCard
+                      key={itemId}
+                      item={item}
+                      isSelected={isSelected}
+                      onToggleSelect={handleToggleSelect}
+                      onSelectItem={onSelectItem}
+                      onUpdateQuantity={(listingId, qty) => updateCartQuantity(listingId, qty)}
+                      onRemove={(listingId) => removeFromCart(listingId)}
+                    />
+                  );
+                })}
               </div>
 
-              {/* Delivery Section */}
-              <div className="pt-4 border-t border-gray-200 space-y-4">
+              {/* Delivery Address Section */}
+              <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
-                    <span>Delivery Address</span>
-                  </h2>
-                  {currentAddress && (
-                    <button
-                      type="button"
-                      onClick={() => setIsAddressPageOpen(true)}
-                      className="text-[11px] font-bold text-[#2D8EDE] hover:underline cursor-pointer"
-                    >
-                      Change address
-                    </button>
-                  )}
+                  <span className="text-xs font-black text-gray-900 uppercase tracking-wider">
+                    Delivery Address
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddressPageOpen(true)}
+                    className="text-xs font-bold text-[#2D8EDE] hover:underline cursor-pointer"
+                  >
+                    {currentAddress ? 'Change Address' : 'Add Address'}
+                  </button>
                 </div>
 
                 {currentAddress ? (
-                  <div
-                    onClick={() => setIsAddressPageOpen(true)}
-                    className="p-3 border border-gray-200 rounded-xl cursor-pointer hover:border-gray-400 transition-colors space-y-1 text-left bg-gray-50/50"
-                  >
-                    <div className="flex items-center justify-between">
-                      <p className="font-extrabold text-xs text-gray-900">
-                        {currentAddress.recipientName}
-                      </p>
-                      <span className="text-[10px] font-bold px-2 py-0.5 bg-gray-100 text-gray-800 rounded-full">
-                        {currentAddress.province}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-gray-700 font-medium">
-                      {currentAddress.recipientPhone}
-                    </p>
-                    <p className="text-[11px] text-gray-700">
+                  <div className="p-3 bg-blue-50/40 border border-blue-100 rounded-xl text-xs space-y-1">
+                    <p className="font-bold text-gray-900">{currentAddress.recipientName}</p>
+                    <p className="text-gray-700">{currentAddress.recipientPhone}</p>
+                    <p className="text-gray-700">
                       {currentAddress.streetAddressLine1}
                       {currentAddress.streetAddressLine2 ? `, ${currentAddress.streetAddressLine2}` : ''}
                     </p>
-                    <p className="text-[11px] text-gray-600">
-                      {currentAddress.cityTown}, {currentAddress.province}, {currentAddress.postalCode}
+                    <p className="text-gray-700">
+                      {currentAddress.cityTown}, {currentAddress.province} {currentAddress.postalCode}
                     </p>
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setIsAddressPageOpen(true)}
-                    className="w-full py-2.5 px-4 border border-gray-300 hover:border-[#2D8EDE] rounded-xl text-center font-bold text-xs text-gray-900 transition-colors cursor-pointer"
+                    className="w-full py-3 border border-dashed border-gray-300 rounded-xl text-xs font-bold text-gray-600 hover:border-[#2D8EDE] hover:text-[#2D8EDE] bg-gray-50/50 transition-colors cursor-pointer"
                   >
-                    Add delivery address
+                    + Add Delivery Address
                   </button>
                 )}
+              </div>
 
-                {/* Delivery Method: Door to door */}
-                <div className="space-y-1.5 pt-2">
-                  <label className="text-[11px] font-black text-gray-900 uppercase tracking-wider block">
-                    Delivery Method
-                  </label>
-
-                  <div className="p-3 rounded-xl border border-gray-200 bg-white flex items-center justify-between">
-                    <div>
-                      <p className="font-extrabold text-xs text-gray-900">Door to door</p>
-                      <p className="text-[11px] font-bold text-[#2D8EDE] mt-0.5">
-                        {isDeliveryFree ? (
-                          <span className="font-black text-emerald-600">Free</span>
-                        ) : (
-                          `R${doorToDoorPrice}`
-                        )}
-                      </p>
-                    </div>
-                  </div>
+              {/* Delivery Method */}
+              <div className="space-y-3">
+                <span className="text-xs font-black text-gray-900 uppercase tracking-wider">
+                  Delivery Method
+                </span>
+                <div className="space-y-2">
+                  {deliveryMethods.map((method) => {
+                    const isSelected = selectedDeliveryMethod === method.name;
+                    return (
+                      <div
+                        key={method.name}
+                        onClick={() => setSelectedDeliveryMethod(method.name)}
+                        className={`p-3 border rounded-xl flex items-center justify-between cursor-pointer transition-all ${
+                          isSelected
+                            ? 'border-[#2D8EDE] bg-blue-50/40 text-gray-900'
+                            : 'border-gray-200 hover:border-gray-300 bg-white text-gray-800'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-bold">{method.name}</p>
+                          <p className="text-[11px] text-gray-500">{method.estimation || 'Standard delivery'}</p>
+                        </div>
+                        <span className="text-xs font-black text-[#2D8EDE]">
+                          R{method.price}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Price Summary with Grey Divider */}
-              <div className="pt-4 border-t border-gray-200 space-y-2 text-xs">
-                <div className="flex items-center justify-between text-gray-600">
-                  <span>Items Subtotal</span>
-                  <span className="font-bold text-gray-900">R{subtotal}</span>
+              {/* Price Summary */}
+              <div className="p-4 bg-white border border-gray-200 rounded-2xl space-y-2 text-xs font-bold text-gray-700">
+                <div className="flex justify-between">
+                  <span>Subtotal ({selectedItems.length} items)</span>
+                  <span>R{selectedSubtotal}</span>
                 </div>
-                <div className="flex items-center justify-between text-gray-600">
-                  <span>Delivery</span>
-                  <span className="font-bold text-gray-900">
-                    {isDeliveryFree ? (
-                      <span className="text-emerald-600 font-black">Free</span>
-                    ) : (
-                      `R${deliveryFee}`
-                    )}
-                  </span>
+                <div className="flex justify-between">
+                  <span>Delivery Fee</span>
+                  <span>R{matchedMethodObj ? matchedMethodObj.price : 0}</span>
                 </div>
-                <div className="h-px bg-gray-200 my-1" />
-                <div className="flex items-center justify-between text-sm">
-                  <span className="font-black text-gray-900">Total</span>
-                  <span className="font-black text-[#2D8EDE] text-base">R{grandTotal}</span>
+                <div className="pt-2 border-t border-gray-200 flex justify-between text-sm font-black text-gray-900">
+                  <span>Total</span>
+                  <span className="text-[#2D8EDE]">R{selectedSubtotal + (matchedMethodObj ? matchedMethodObj.price : 0)}</span>
                 </div>
               </div>
 
@@ -607,23 +566,14 @@ export const CartPage: React.FC<CartPageProps> = ({
         )}
       </main>
 
-      {/* Pinned & Always Visible "Proceed to check out" Bottom Box */}
+      {/* Pinned "Proceed to check out" Bottom Box (Allowed even without address) */}
       {items.length > 0 && !placedOrder && (
-        <div className="shrink-0 z-30 bg-white border-t border-gray-200 px-4 py-3 shadow-[0_-3px_10px_rgba(0,0,0,0.04)] space-y-2">
-          {!hasAddress && selectedItems.length > 0 && (
-            <p className="text-[11px] font-bold text-amber-700 text-center">
-              Please add a delivery address above before proceeding to check out.
-            </p>
-          )}
+        <div className="shrink-0 z-30 bg-white border-t border-gray-200 px-4 py-3 shadow-[0_-3px_10px_rgba(0,0,0,0.04)]">
           <button
             type="button"
-            disabled={selectedItems.length === 0 || !hasAddress}
+            disabled={selectedItems.length === 0}
             onClick={(e) => {
-              if (selectedItems.length === 0 || !hasAddress) {
-                if (!hasAddress) {
-                  setShowAddressRequiredToast(true);
-                  setTimeout(() => setShowAddressRequiredToast(false), 2500);
-                }
+              if (selectedItems.length === 0) {
                 return;
               }
 
@@ -635,7 +585,6 @@ export const CartPage: React.FC<CartPageProps> = ({
                 return;
               }
 
-              // check for out-of-stock items in selected
               const outOfStockSelected = selectedItems.filter(
                 (item) => !isListingInStock({ id: item.listingId, title: item.title })
               );
@@ -658,7 +607,46 @@ export const CartPage: React.FC<CartPageProps> = ({
         </div>
       )}
 
-      {/* Full Page: Delivery Address */}
+      {/* Show Bottom Icons ONLY when the cart is empty */}
+      {items.length === 0 && !placedOrder && !isLoading && (
+        <footer className="shrink-0 z-40 bg-white border-t border-gray-200 shadow-lg">
+          <div className="w-full max-w-md md:max-w-7xl mx-auto px-2 md:px-8 h-16 grid grid-cols-4 items-center">
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="flex flex-col items-center justify-center h-full text-gray-600 hover:text-[#2D8EDE] active:scale-95 transition-all group relative cursor-pointer"
+            >
+              <Home className="w-5 h-5 stroke-[2.2] text-gray-600 group-hover:text-[#2D8EDE]" />
+              <span className="text-[11px] font-bold mt-1 leading-none text-gray-600 group-hover:text-[#2D8EDE]">Home</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCategories}
+              className="flex flex-col items-center justify-center h-full text-gray-600 hover:text-[#2D8EDE] active:scale-95 transition-all relative cursor-pointer group"
+            >
+              <LayoutGrid className="w-5 h-5 stroke-[2.2] text-gray-600 group-hover:text-[#2D8EDE]" />
+              <span className="text-[11px] font-bold mt-1 leading-none text-gray-600 group-hover:text-[#2D8EDE]">Category</span>
+            </button>
+            <button
+              type="button"
+              className="flex flex-col items-center justify-center h-full active:scale-95 transition-all relative cursor-pointer text-[#2D8EDE]"
+            >
+              <ShoppingCart className="w-5 h-5 stroke-[2.2] text-[#2D8EDE]" />
+              <span className="text-[11px] font-bold mt-1 leading-none text-[#2D8EDE]">Cart</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              className="flex flex-col items-center justify-center h-full text-gray-600 hover:text-[#2D8EDE] active:scale-95 transition-all group relative cursor-pointer"
+            >
+              <User className="w-5 h-5 stroke-[2] text-gray-600 group-hover:text-[#2D8EDE]" />
+              <span className="text-[11px] font-bold mt-1 leading-none text-gray-600 group-hover:text-[#2D8EDE]">Account</span>
+            </button>
+          </div>
+        </footer>
+      )}
+
+      {/* Delivery Address Page */}
       <DeliveryAddressPage
         isOpen={isAddressPageOpen}
         onClose={() => setIsAddressPageOpen(false)}
@@ -674,41 +662,44 @@ export const CartPage: React.FC<CartPageProps> = ({
         title="Delivery Address"
       />
 
-      {/* Checkout Page */}
-      <CheckoutPage
-        isOpen={isCheckoutOpen}
-        onClose={() => setIsCheckoutOpen(false)}
-        items={selectedItems}
-        deliveryAddress={currentAddress}
-        deliveryMethodName={selectedDeliveryMethod}
-        deliveryFee={deliveryFee}
-        onUpdateDeliveryAddress={(addr) => {
-          setCurrentAddress(addr);
-          setDeliveryAddress(
-            `${addr.streetAddressLine1}${addr.streetAddressLine2 ? `, ${addr.streetAddressLine2}` : ''}, ${addr.cityTown}, ${addr.province}`
-          );
-          if (addr.recipientName) {
-            setBuyerName(addr.recipientName);
-          }
-        }}
-        user={user}
-        onOrderSuccess={(order) => {
-          try {
-            localStorage.setItem('pinin_has_ever_ordered', 'true');
-          } catch {}
-          setIsCheckoutOpen(false);
-          setPlacedOrder(order);
-        }}
-      />
-
-      {/* Centered message when trying to checkout without delivery address */}
-      {showAddressRequiredToast && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 pointer-events-none animate-in fade-in zoom-in duration-200">
-          <div className="bg-black/90 text-white font-black text-sm px-6 py-3.5 rounded-2xl shadow-2xl backdrop-blur-md tracking-wide">
-            add delivery address
-          </div>
-        </div>
-      )}
+      {/* Checkout Page appearing like it's sliding in from the left */}
+      <AnimatePresence>
+        {isCheckoutOpen && (
+          <motion.div
+            initial={{ x: '-100%', opacity: 0.9 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: '-100%', opacity: 0.9 }}
+            transition={{ type: 'spring', stiffness: 350, damping: 30 }}
+            className="fixed inset-0 z-50 bg-white flex flex-col"
+          >
+            <CheckoutPage
+              isOpen={isCheckoutOpen}
+              onClose={() => setIsCheckoutOpen(false)}
+              items={selectedItems}
+              deliveryAddress={currentAddress}
+              deliveryMethodName={selectedDeliveryMethod}
+              deliveryFee={deliveryFee}
+              onUpdateDeliveryAddress={(addr) => {
+                setCurrentAddress(addr);
+                setDeliveryAddress(
+                  `${addr.streetAddressLine1}${addr.streetAddressLine2 ? `, ${addr.streetAddressLine2}` : ''}, ${addr.cityTown}, ${addr.province}`
+                );
+                if (addr.recipientName) {
+                  setBuyerName(addr.recipientName);
+                }
+              }}
+              user={user}
+              onOrderSuccess={(order) => {
+                try {
+                  localStorage.setItem('pinin_has_ever_ordered', 'true');
+                } catch {}
+                setIsCheckoutOpen(false);
+                setPlacedOrder(order);
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

@@ -141,8 +141,8 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
 
           {/* 2. App Name (PinIn) right in the middle */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Categories
             </span>
           </div>
 
@@ -223,9 +223,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
                     />
                   </>
                 ) : (
-                  <div className="absolute inset-0 w-full h-full bg-gray-100 flex items-center justify-center text-gray-300 group-hover:text-[#2D8EDE]/50 transition-colors">
-                    <ImageIcon className="w-10 h-10 stroke-[1.6]" />
-                  </div>
+                  <div className="absolute inset-0 w-full h-full bg-white" />
                 )}
 
                 {/* 13-20: Category name anchored at bottom-left */}

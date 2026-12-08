@@ -129,10 +129,9 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
   const [streetAddressLine2, setStreetAddressLine2] = useState(''); // Suburb *
   const [streetAddressLine3, setStreetAddressLine3] = useState(''); // Complex / building / floor optional
   const [cityTown, setCityTown] = useState('');
-  const [province, setProvince] = useState('Gauteng');
+  const [province, setProvince] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
-
   const [savedAddresses, setSavedAddresses] = useState<DeliveryAddress[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -160,6 +159,8 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
         }
         setPostalCode(current.postalCode || '');
         setDeliveryInstructions(current.deliveryInstructions || '');
+      } else {
+        setProvince('');
       }
       setFormError(null);
 
@@ -205,6 +206,10 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
       setFormError('Please enter city or town');
       return;
     }
+    if (!province) {
+      setFormError('Please select province');
+      return;
+    }
     if (!postalCode.trim()) {
       setFormError('Please enter postal / zip code');
       return;
@@ -221,7 +226,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
       streetAddressLine2: streetAddressLine2.trim(),
       streetAddressLine3: streetAddressLine3.trim() || undefined,
       cityTown: cityTown.trim(),
-      province: province.trim() || 'Gauteng',
+      province: province.trim(),
       postalCode: postalCode.trim(),
       deliveryInstructions: deliveryInstructions.trim(),
     };
@@ -254,10 +259,9 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
             </button>
           </div>
 
-          {/* App Name (PinIn) right in the middle */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              {title === 'Address Book' ? 'Address book' : title}
             </span>
           </div>
 
@@ -267,9 +271,11 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
 
       {/* Main Form Content */}
       <main className="flex-1 w-full max-w-2xl mx-auto overflow-y-auto px-4 py-6 space-y-5">
-        <div className="border-b border-gray-200 pb-3">
-          <h1 className="text-xl font-bold text-gray-900">{title}</h1>
-        </div>
+        {title !== 'Address Book' && (
+          <div className="border-b border-gray-200 pb-3">
+            <h1 className="text-xl font-bold text-gray-900">{title}</h1>
+          </div>
+        )}
 
         {/* Small box with just the words "Add delivery address" */}
         <div className="pt-1">
@@ -303,7 +309,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   {savedAddresses.map((addr, idx) => (
                     <div
                       key={idx}
-                      className="bg-white border border-gray-200 rounded-lg p-2.5 text-xs space-y-0.5"
+                      className="bg-white border border-gray-200 rounded-lg p-2.5 text-xs space-y-1"
                     >
                       <div className="flex justify-between items-start">
                         <p className="font-bold text-gray-900">{addr.recipientName}</p>
@@ -326,6 +332,18 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                       <p className="text-gray-600 italic">
                         Instructions: {addr.deliveryInstructions}
                       </p>
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = deleteAddressFromStorage(addr);
+                            setSavedAddresses(updated);
+                          }}
+                          className="text-[11px] font-bold text-red-600 hover:text-red-700 underline cursor-pointer"
+                        >
+                          delete address
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -350,7 +368,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   required
                   value={recipientName}
                   onChange={(e) => setRecipientName(e.target.value)}
-                  placeholder="Recipient full name"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -370,7 +388,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                     const cleaned = e.target.value.replace(/\D/g, '').slice(0, 10);
                     setRecipientPhone(cleaned);
                   }}
-                  placeholder="0821234567"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -385,7 +403,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   required
                   value={streetAddressLine1}
                   onChange={(e) => setStreetAddressLine1(e.target.value)}
-                  placeholder="e.g. 17 Park Street"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -400,7 +418,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   required
                   value={streetAddressLine2}
                   onChange={(e) => setStreetAddressLine2(e.target.value)}
-                  placeholder="e.g. Sandton, Rosebank, Midrand"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -414,7 +432,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   type="text"
                   value={streetAddressLine3}
                   onChange={(e) => setStreetAddressLine3(e.target.value)}
-                  placeholder="e.g. Sunset Heights, Block B, Floor 2"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -429,7 +447,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   required
                   value={cityTown}
                   onChange={(e) => setCityTown(e.target.value)}
-                  placeholder="e.g. Sandton / Johannesburg / Pretoria"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -445,6 +463,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   onChange={(e) => setProvince(e.target.value)}
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 bg-white text-xs font-semibold focus:outline-none focus:border-black cursor-pointer"
                 >
+                  <option value="" disabled>Select Province</option>
                   {SOUTH_AFRICAN_PROVINCES.map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -463,7 +482,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   required
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
-                  placeholder="e.g. 2196"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs"
                 />
               </div>
@@ -478,7 +497,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                   rows={3}
                   value={deliveryInstructions}
                   onChange={(e) => setDeliveryInstructions(e.target.value)}
-                  placeholder="Special instructions for delivery driver upon arrival"
+                  placeholder=""
                   className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 focus:outline-none focus:border-black text-xs resize-none"
                 />
               </div>

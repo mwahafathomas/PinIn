@@ -101,15 +101,15 @@ export const DeleteAccountPage: React.FC<DeleteAccountPageProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Go back"
-            className="p-2 -ml-2 rounded-lg text-gray-800 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D8EDE] cursor-pointer"
+            className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50/50 active:scale-95 transition-transform flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D8EDE] cursor-pointer"
           >
-            <ChevronLeft className="w-6 h-6 stroke-[2.5] text-gray-900" />
+            <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
           {/* 2: App Name (PinIn) right in the middle */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Delete account
             </span>
           </div>
 
@@ -121,10 +121,7 @@ export const DeleteAccountPage: React.FC<DeleteAccountPageProps> = ({
       <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto pb-16 flex flex-col px-4 md:px-6 py-6 space-y-6">
         {/* Title & Account Email */}
         <div className="pb-1">
-          <h1 className="text-lg font-black text-gray-900 tracking-tight">
-            Delete Account
-          </h1>
-          <p className="text-xs text-gray-500 font-medium mt-0.5">
+          <p className="text-xs text-gray-500 font-medium">
             Account: <span className="font-bold text-gray-800">{user.email}</span>
           </p>
         </div>

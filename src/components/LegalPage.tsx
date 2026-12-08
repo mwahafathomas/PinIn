@@ -21,16 +21,25 @@ export const LegalPage: React.FC<LegalPageProps> = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
+  const handleTermsClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    window.open('https://www.pinin.co.za/terms-conditions', '_blank', 'noopener,noreferrer');
+  };
+
   const handlePrivacyClick = (e: React.MouseEvent) => {
     e.preventDefault();
     window.open('https://www.pinin.co.za/privacy-policy', '_blank', 'noopener,noreferrer');
   };
 
+  const handleReturnsClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    window.open('https://www.pinin.co.za/returns-refunds', '_blank', 'noopener,noreferrer');
+  };
+
   const legalItems = [
-    { title: 'Terms & conditions', icon: FileText, onClick: () => {} },
+    { title: 'Terms & conditions', icon: FileText, onClick: handleTermsClick },
     { title: 'Privacy policy', icon: Shield, onClick: handlePrivacyClick },
-    { title: 'Cookies policy', icon: Cookie, onClick: () => {} },
-    { title: 'PAIA Manual', icon: BookOpen, onClick: () => {} },
+    { title: 'Returns & refunds', icon: Cookie, onClick: handleReturnsClick },
   ];
 
   return (
@@ -48,8 +57,8 @@ export const LegalPage: React.FC<LegalPageProps> = ({ isOpen, onClose }) => {
           </button>
 
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Legal
             </span>
           </div>
 

@@ -10,20 +10,20 @@ interface OfflineScreenProps {
  * Dedicated Offline Screen component shown when user opens app without internet connection.
  * - Centered blue circular icon + "No Internet Connection"
  * - Bottom: blue small icon with words "Tap to refresh"
- * - When tapped: shows app splash screen. If still no internet, returns to no internet page.
- *   If internet is back, leads smoothly into the app.
+ * - When tapped: spins icon at least once and checks connection.
  */
 export const OfflineScreen: React.FC<OfflineScreenProps> = ({ onSuccess, onRetry }) => {
   const [isChecking, setIsChecking] = useState(false);
+  const [spinKey, setSpinKey] = useState(0);
 
   const handleTapToRefresh = async () => {
     if (isChecking) return;
     setIsChecking(true);
+    setSpinKey((prev) => prev + 1); // trigger spin animation
 
     try {
       let connected = false;
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        // Direct cache-busting HEAD check without showing splash screen
         try {
           const res = await fetch('/icon.svg?t=' + Date.now(), { method: 'HEAD', cache: 'no-store' });
           connected = res.ok;
@@ -38,6 +38,9 @@ export const OfflineScreen: React.FC<OfflineScreenProps> = ({ onSuccess, onRetry
           if (retryResult) connected = true;
         } catch {}
       }
+
+      // Ensure animation runs at least once (minimum 800ms)
+      await new Promise((r) => setTimeout(r, 800));
 
       if (connected && onSuccess) {
         onSuccess();
@@ -78,7 +81,10 @@ export const OfflineScreen: React.FC<OfflineScreenProps> = ({ onSuccess, onRetry
         className="flex items-center justify-center gap-2 py-3 px-5 text-[#2D8EDE] hover:bg-blue-50/50 rounded-2xl active:scale-95 transition-all cursor-pointer font-bold text-sm"
         aria-label="Tap to refresh"
       >
-        <RotateCw className={`w-4 h-4 text-[#2D8EDE] stroke-[2.5] ${isChecking ? 'animate-spin' : ''}`} />
+        <RotateCw
+          key={spinKey}
+          className={`w-4 h-4 text-[#2D8EDE] stroke-[2.5] ${isChecking ? 'animate-spin' : ''}`}
+        />
         <span>{isChecking ? 'Checking...' : 'Tap to refresh'}</span>
       </button>
     </div>

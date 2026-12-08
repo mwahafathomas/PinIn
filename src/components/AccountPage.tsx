@@ -155,8 +155,12 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   }, [activeModal, user.email, user.id]);
 
   useEffect(() => {
-    if (isOpen && initialModal === 'settings') {
-      setActiveModal('settings');
+    if (isOpen) {
+      const searchParamModal = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('modal') : null;
+      const targetModal = initialModal || searchParamModal;
+      if (targetModal === 'settings' || targetModal === 'my-orders' || targetModal === 'returns' || targetModal === 'invoices' || targetModal === 'address-book') {
+        setActiveModal(targetModal as any);
+      }
     }
   }, [isOpen, initialModal]);
 
@@ -208,14 +212,12 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           </button>
 
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Account
             </span>
           </div>
 
-          <div className="flex items-center text-xs font-bold text-gray-700">
-            <span>Account</span>
-          </div>
+          <div className="w-6" />
         </div>
       </header>
 
@@ -440,8 +442,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               </div>
 
               <div className="absolute left-1/2 -translate-x-1/2">
-                <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-                  Pin<span className="text-[#2D8EDE]">In</span>
+                <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+                  Account settings
                 </span>
               </div>
 

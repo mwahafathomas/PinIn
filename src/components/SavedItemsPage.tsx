@@ -133,8 +133,8 @@ export const SavedItemsPage: React.FC<SavedItemsPageProps> = ({
 
           {/* App Name (PinIn) right in the middle */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Saved items
             </span>
           </div>
 
@@ -144,21 +144,6 @@ export const SavedItemsPage: React.FC<SavedItemsPageProps> = ({
 
       {/* Main Content Area (Scrollable in middle) */}
       <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto px-4 md:px-6 lg:px-8 pt-4 pb-12 space-y-4 text-left">
-        {/* Title Bar: Shows number of saved items only inside saved items page */}
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-blue-50 text-[#0052FF] flex items-center justify-center">
-              <Bookmark className="w-4 h-4" />
-            </div>
-            <h1 className="text-base font-black text-gray-900 tracking-tight">
-              Saved Items
-            </h1>
-          </div>
-          <span className="text-xs font-black text-[#0052FF] bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100">
-            {savedItems.length} {savedItems.length === 1 ? 'item' : 'items'}
-          </span>
-        </div>
-
         {/* Empty State vs List of Saved Items */}
         {savedItems.length === 0 ? (
           <div className="bg-white rounded-3xl border-2 border-gray-200 p-8 shadow-xs text-center space-y-3 my-auto max-w-md mx-auto">

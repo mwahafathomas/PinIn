@@ -1,5 +1,6 @@
 import { supabase } from '../supabaseClient';
 import { archiveListingImage } from './listingArchiveService';
+import { snapshotListingImageToOrderBucket } from './storageService';
 
 export interface OrderItem {
   listingId?: string;
@@ -276,7 +277,7 @@ export async function createOrder(data: {
 
   const trackingNumber = pooledTrackingNumber || orderNumber.replace('PIN-', 'PIN-TRK-');
   const invoiceNumber = orderNumber.replace('PIN-', 'INV-');
-  const orderStatus = data.status || 'pending';
+  const orderStatus = data.status || 'Order placed';
 
   // Single unified order record for the entire cart
   const record: OrderRecord = {
@@ -309,11 +310,11 @@ export async function createOrder(data: {
     dateBought: dateBoughtFormatted,
     status: orderStatus,
     deliveryStatus: orderStatus,
-    shippingStatus: orderStatus === 'pending' ? 'pending' : 'order_paid',
+    shippingStatus: 'order_paid',
     packageInfo: 'Standard parcel',
     courier: 'PinIn Express',
     trackingNumber,
-    latestUpdate: orderStatus === 'pending' ? 'Awaiting payment confirmation' : 'Order placed and confirmed',
+    latestUpdate: 'Order placed and confirmed',
     latestUpdateTime: dateBoughtIso,
     imageUrl: imagesList[0] || data.imageUrl,
     images: imagesList,
@@ -321,6 +322,17 @@ export async function createOrder(data: {
     deliveryFee: data.deliveryFee,
     created_at: dateBoughtIso,
   };
+
+  // Snapshot listing image to order-images bucket using order ID as filename
+  let snapshotImageUrl: string | null = null;
+  const primaryListingId = itemsToProcess[0]?.listingId || record.listingId;
+  if (primaryListingId) {
+    snapshotImageUrl = await snapshotListingImageToOrderBucket(primaryListingId, `Order_${orderId}`);
+  }
+  if (!snapshotImageUrl) {
+    snapshotImageUrl = imagesList[0] || data.imageUrl || null;
+  }
+  record.imageUrl = snapshotImageUrl || undefined;
 
   // Cache locally immediately so user confirmation is guaranteed
   saveLocalOrder(record);
@@ -394,6 +406,7 @@ export async function createOrder(data: {
       latest_update_time: record.latestUpdateTime,
       items: record.items,
       images: record.images,
+      image_url: record.imageUrl || null,
     };
 
     const { data: insertedData, error: insertError } = await supabase

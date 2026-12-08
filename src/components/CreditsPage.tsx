@@ -181,25 +181,16 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
             </button>
           </div>
 
-          {/* 2: App Name (PinIn) in the middle */}
+          {/* Words "Refunds" in the center */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              Refunds
             </span>
           </div>
 
           <div className="w-8" aria-hidden="true" />
         </div>
       </header>
-
-      {/* 3: Words "Refunds" section (Subheader bar as drawn in layout) */}
-      <div className="shrink-0 w-full bg-white border-b border-gray-200">
-        <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 py-3.5">
-          <h1 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">
-            Refunds
-          </h1>
-        </div>
-      </div>
 
       {/* Main Content Area (Items 4, 5, 6) */}
       <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-6 flex flex-col justify-start space-y-6 text-left">
@@ -338,8 +329,8 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
               </button>
 
               <div className="absolute left-1/2 -translate-x-1/2">
-                <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-                  Pin<span className="text-[#2D8EDE]">In</span>
+                <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+                  Withdraw to bank
                 </span>
               </div>
 
@@ -350,9 +341,6 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
           <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-6 flex flex-col justify-between text-left">
             <div className="space-y-6">
               <div className="space-y-1">
-                <h1 className="text-lg sm:text-xl font-black text-gray-900 tracking-tight">
-                  Withdraw to bank
-                </h1>
                 <p className="text-xs text-gray-500 font-medium">
                   Transfer your refunds wallet balance to your linked bank account
                 </p>

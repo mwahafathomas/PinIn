@@ -151,7 +151,7 @@ export const ForgotPasswordEmail: React.FC<ForgotPasswordEmailProps> = ({
 
   return (
     <motion.div
-      initial={{ x: '-100%' }}
+      initial={{ x: '100%' }}
       animate={{ x: 0 }}
       transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
       className="fixed inset-0 z-50 bg-gray-50 overflow-y-auto flex flex-col font-sans"

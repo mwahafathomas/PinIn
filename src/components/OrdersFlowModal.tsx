@@ -21,6 +21,7 @@ import {
 import { supabase } from '../supabaseClient';
 import { getCachedArchivedImage, getArchivedListingImage } from '../services/listingArchiveService';
 import { registerBackHandler } from '../utils/backNavigation';
+import { motion } from 'motion/react';
 
 interface OrdersFlowModalProps {
   isOpen: boolean;
@@ -334,10 +335,9 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
             <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
-          {/* 2: app name PinIn */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              {step === 30 ? 'Track order' : step === 20 ? 'All items' : step === 40 ? 'Cancel order' : 'Orders'}
             </span>
           </div>
 
@@ -350,13 +350,6 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
       {/* ========================================================================= */}
       {step === 10 && (
         <div className="flex-1 flex flex-col overflow-hidden w-full max-w-md md:max-w-3xl mx-auto">
-          {/* 3: place words "Orders" */}
-          <div className="shrink-0 border-b border-gray-300 bg-gray-50/70 px-5 py-3">
-            <h1 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
-              Orders
-            </h1>
-          </div>
-
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">
             {ordersList && ordersList.length > 0 ? (
               ordersList.map((order) => {
@@ -599,14 +592,12 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
       {/* PAGE 30: Track order                                                      */}
       {/* ========================================================================= */}
       {step === 30 && selectedOrder && (
-        <div className="flex-1 flex flex-col overflow-hidden w-full max-w-md md:max-w-3xl mx-auto">
-          {/* 3: place words "Track order" */}
-          <div className="shrink-0 border-b border-gray-300 bg-gray-50/70 px-5 py-3">
-            <h1 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
-              Track order
-            </h1>
-          </div>
-
+        <motion.div
+          initial={{ x: '100%' }}
+          animate={{ x: 0 }}
+          transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
+          className="absolute inset-x-0 bottom-0 top-14 z-20 bg-white flex flex-col overflow-hidden w-full max-w-md md:max-w-3xl mx-auto"
+        >
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">
             {/* Tracking Header Details */}
             <div className="p-5 space-y-2 bg-white text-left">
@@ -733,7 +724,7 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
               </div>
             </div>
           </main>
-        </div>
+        </motion.div>
       )}
 
       {/* ========================================================================= */}

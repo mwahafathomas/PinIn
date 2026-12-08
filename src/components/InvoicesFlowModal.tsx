@@ -21,6 +21,7 @@ import {
 } from '../utils/invoiceDownloadUtils';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import { registerBackHandler } from '../utils/backNavigation';
+import { motion } from 'motion/react';
 
 interface InvoicesFlowModalProps {
   isOpen: boolean;
@@ -140,10 +141,9 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
             <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
           </button>
 
-          {/* 2: app name */}
           <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
+            <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+              {step === 2 ? 'Invoice' : 'Invoices'}
             </span>
           </div>
 
@@ -156,12 +156,6 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
       {/* ========================================================================= */}
       {step === 1 && (
         <div className="flex-1 flex flex-col overflow-hidden w-full max-w-md md:max-w-3xl mx-auto">
-          {/* 3: place words "Invoices" */}
-          <div className="shrink-0 border-b border-gray-300 bg-gray-50/70 px-5 py-3">
-            <h1 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
-              Invoices
-            </h1>
-          </div>
 
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">
             {orders && orders.length > 0 ? (
@@ -282,7 +276,12 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
       {/* STEP 2: Dedicated Invoice Details Page (Exact Layout from Drawing)        */}
       {/* ========================================================================= */}
       {step === 2 && selectedOrder && (
-        <div className="flex-1 flex flex-col overflow-hidden w-full max-w-md md:max-w-2xl mx-auto bg-white">
+        <motion.div
+          initial={{ x: '100%' }}
+          animate={{ x: 0 }}
+          transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
+          className="absolute inset-x-0 bottom-0 top-14 z-20 bg-white flex flex-col overflow-hidden w-full max-w-md md:max-w-2xl mx-auto"
+        >
           {/* Main Scrollable Invoice Canvas */}
           <main className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
             <div className="border border-gray-300 rounded-2xl bg-white shadow-xs overflow-hidden">
@@ -574,7 +573,7 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
                       </div>
 
                   {/* 25: place total (total of everything) */}
-                  <div className="flex items-center justify-between text-sm pt-1 border-t border-gray-200">
+                  <div className="flex items-center justify-between text-sm pt-1">
                     <span className="font-black text-gray-900">Total:</span>
                     <span className="font-black text-[#2D8EDE] text-base">
                       R{selectedOrder.price}
@@ -604,7 +603,7 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
               </p>
             </div>
           </main>
-        </div>
+        </motion.div>
       )}
     </div>
   );

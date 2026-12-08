@@ -133,9 +133,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none">
-      {/* 1. Header Bar: Go back option on top left, PinIn in the middle */}
+      {/* Header Bar with integrated search bar */}
       <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200 shadow-xs">
-        <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 md:px-6 lg:px-8 h-14 flex items-center justify-between relative">
+        <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 h-14 flex items-center gap-3">
           <button
             type="button"
             onClick={() => {
@@ -144,24 +144,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               onClose();
             }}
             aria-label="Go back"
-            className="p-2 -ml-2 rounded-lg text-gray-800 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D8EDE] cursor-pointer"
+            className="p-2 -ml-2 rounded-lg text-gray-800 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center shrink-0 cursor-pointer"
           >
             <ChevronLeft className="w-6 h-6 stroke-[2.5] text-[#2D8EDE]" />
           </button>
 
-          <div className="absolute left-1/2 -translate-x-1/2">
-            <span className="font-extrabold text-2xl tracking-tight text-gray-900 font-sans">
-              Pin<span className="text-[#2D8EDE]">In</span>
-            </span>
-          </div>
-
-          <div className="w-8" aria-hidden="true" />
-        </div>
-      </header>
-
-      {/* 2. Top Search Input Bar */}
-      <div className="shrink-0 bg-white border-b border-gray-200 p-3 shadow-xs">
-        <div className="w-full max-w-md md:max-w-2xl mx-auto">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -169,9 +156,9 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 handleSelectTerm(localQuery.trim());
               }
             }}
-            className="relative flex items-center bg-gray-100/90 rounded-2xl px-3.5 py-2.5 border border-gray-200/80 focus-within:border-gray-200/80 focus-within:bg-white transition-all outline-none ring-0 focus-within:ring-0"
+            className="relative flex items-center bg-gray-100/90 rounded-2xl px-3.5 py-2 border border-gray-200/80 focus-within:border-gray-200/80 focus-within:bg-white transition-all outline-none ring-0 focus-within:ring-0 flex-1"
           >
-            <Search className="w-4 h-4 text-[#2D8EDE] shrink-0" />
+            <Search className="w-4 h-4 text-[#2D8EDE] shrink-0 mr-2" />
             <input
               ref={inputRef}
               type="text"
@@ -179,21 +166,21 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               onChange={(e) => handleQueryChange(e.target.value)}
               placeholder="Search shirts, jeans, dresses, hoodies..."
               aria-label="Search clothes"
-              className="w-full bg-transparent px-2.5 text-xs sm:text-sm font-semibold text-gray-900 placeholder:text-gray-400 outline-none ring-0 focus:ring-0 focus:outline-none"
+              className="w-full bg-transparent text-xs sm:text-sm font-semibold text-gray-900 placeholder:text-gray-400 outline-none ring-0 focus:ring-0 focus:outline-none"
             />
             {localQuery.length > 0 && (
               <button
                 type="button"
                 onClick={handleClear}
                 aria-label="Clear search"
-                className="p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors cursor-pointer"
+                className="p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors cursor-pointer shrink-0 ml-1"
               >
                 <X className="w-3.5 h-3.5 stroke-[2.5]" />
               </button>
             )}
           </form>
         </div>
-      </div>
+      </header>
 
       {/* 3. Search Results Content Area */}
       <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 py-4 space-y-4">

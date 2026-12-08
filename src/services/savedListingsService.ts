@@ -1,8 +1,8 @@
 import { supabase } from '../supabaseClient';
+import { snapshotListingImageToOrderBucket } from './storageService';
 
 const LOCAL_SAVED_KEY_PREFIX = 'pinin_saved_posts_';
 
-// Get local saved item IDs for fallback
 export function getLocalSavedItemIds(userId: string): string[] {
   try {
     const raw = localStorage.getItem(`${LOCAL_SAVED_KEY_PREFIX}${userId}`);
@@ -14,14 +14,12 @@ export function getLocalSavedItemIds(userId: string): string[] {
   }
 }
 
-// Store local saved item IDs
 export function setLocalSavedItemIds(userId: string, itemIds: string[]) {
   try {
     localStorage.setItem(`${LOCAL_SAVED_KEY_PREFIX}${userId}`, JSON.stringify(itemIds));
   } catch {}
 }
 
-// Helper for fast non-blocking fetch with timeout
 async function withTimeout<T>(promise: PromiseLike<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<T>((resolve) => {
@@ -37,7 +35,6 @@ async function withTimeout<T>(promise: PromiseLike<T>, ms: number, fallback: T):
   }
 }
 
-// Fetch all saved listing IDs for a user from Supabase
 export async function fetchUserSavedListingIds(userId: string): Promise<string[]> {
   if (!userId) return [];
 
@@ -61,37 +58,78 @@ export async function fetchUserSavedListingIds(userId: string): Promise<string[]
   }
 }
 
-// Save a post for a user in Supabase
+export async function fetchUserSavedItems(userId: string): Promise<Array<{ listing_id: string; image_url?: string }>> {
+  if (!userId) return [];
+  try {
+    const query = supabase
+      .from('saved_items')
+      .select('listing_id, image_url')
+      .eq('user_id', userId);
+
+    const { data, error } = await withTimeout(query, 6000, { data: null, error: null } as any);
+
+    if (error || !data || !Array.isArray(data) || data.length === 0) {
+      const query2 = supabase
+        .from('saved_listings')
+        .select('listing_id, image_url')
+        .eq('user_id', userId);
+      const res2 = await withTimeout(query2, 6000, { data: null, error: null } as any);
+      if (res2.data && Array.isArray(res2.data) && res2.data.length > 0) {
+        return res2.data;
+      }
+      const localIds = getLocalSavedItemIds(userId);
+      return localIds.map((id) => ({
+        listing_id: id,
+        image_url: localStorage.getItem(`pinin_saved_img_${userId}_${id}`) || undefined,
+      }));
+    }
+
+    return data;
+  } catch {
+    const localIds = getLocalSavedItemIds(userId);
+    return localIds.map((id) => ({
+      listing_id: id,
+      image_url: localStorage.getItem(`pinin_saved_img_${userId}_${id}`) || undefined,
+    }));
+  }
+}
+
 export async function saveListingForUser(userId: string, listingId: string): Promise<boolean> {
   if (!userId || !listingId) return false;
 
-  // 1. Update local cache
+  // 1. Snapshot listing image to order-images bucket using saved ID as filename (e.g. Saved 123)
+  const savedRowId = `saved_${userId}_${listingId}`;
+  const snapshotUrl = await snapshotListingImageToOrderBucket(listingId, savedRowId);
+
+  // 2. Update local cache
   const current = getLocalSavedItemIds(userId);
   if (!current.includes(listingId)) {
     setLocalSavedItemIds(userId, [listingId, ...current]);
   }
-
-  // 2. Insert into Supabase `saved_listings` table
-  try {
-    const { error } = await supabase.from('saved_listings').upsert([
-      {
-        id: `${userId}_${listingId}`,
-        user_id: userId,
-        listing_id: listingId,
-        created_at: new Date().toISOString(),
-      },
-    ]);
-
-    // 3. Also sync to `user_saved_items` table
+  if (snapshotUrl) {
     try {
-      await supabase.from('user_saved_items').upsert([
-        {
-          id: `${userId}_${listingId}`,
-          user_id: userId,
-          listing_id: listingId,
-          created_at: new Date().toISOString(),
-        },
-      ]);
+      localStorage.setItem(`pinin_saved_img_${userId}_${listingId}`, snapshotUrl);
+    } catch {}
+  }
+
+  // 3. Insert into Supabase `saved_items`, `saved_listings`, `user_saved_items` tables with image_url
+  try {
+    const rowData = {
+      id: `${userId}_${listingId}`,
+      user_id: userId,
+      listing_id: listingId,
+      image_url: snapshotUrl || null,
+      created_at: new Date().toISOString(),
+    };
+
+    const { error } = await supabase.from('saved_listings').upsert([rowData]);
+
+    try {
+      await supabase.from('saved_items').upsert([rowData]);
+    } catch {}
+
+    try {
+      await supabase.from('user_saved_items').upsert([rowData]);
     } catch {}
 
     return !error;
@@ -100,21 +138,29 @@ export async function saveListingForUser(userId: string, listingId: string): Pro
   }
 }
 
-// Remove a saved post for a user in Supabase
 export async function removeSavedListingForUser(userId: string, listingId: string): Promise<boolean> {
   if (!userId || !listingId) return false;
 
-  // 1. Update local cache
   const current = getLocalSavedItemIds(userId).filter((id) => id !== listingId);
   setLocalSavedItemIds(userId, current);
+  try {
+    localStorage.removeItem(`pinin_saved_img_${userId}_${listingId}`);
+  } catch {}
 
-  // 2. Delete from Supabase `saved_listings` table
   try {
     const { error } = await supabase
       .from('saved_listings')
       .delete()
       .eq('user_id', userId)
       .eq('listing_id', listingId);
+
+    try {
+      await supabase
+        .from('saved_items')
+        .delete()
+        .eq('user_id', userId)
+        .eq('listing_id', listingId);
+    } catch {}
 
     try {
       await supabase

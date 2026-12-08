@@ -471,4 +471,55 @@ export async function getListingAllImagesFromStorage(listingId: string | number)
   return [BLANK_WHITE_IMAGE];
 }
 
+export const ORDER_IMAGES_BUCKET = 'order-images';
+
+/**
+ * Snapshot/copy a listing image from listing-images to order-images bucket.
+ * Returns the public URL of the snapshot image in order-images.
+ */
+export async function snapshotListingImageToOrderBucket(
+  listingId: string | number,
+  targetFilename: string
+): Promise<string | null> {
+  if (!listingId || !targetFilename) return null;
+  const idStr = listingId.toString().trim();
+  if (!idStr) return null;
+
+  try {
+    const { data: files } = await supabase.storage.from(LISTING_IMAGES_BUCKET).list(idStr);
+    let sourceUrl: string | null = null;
+    if (files && files.length > 0) {
+      const validFiles = files.filter((f) => f.name && !f.name.startsWith('.'));
+      if (validFiles.length > 0) {
+        sourceUrl = supabase.storage.from(LISTING_IMAGES_BUCKET).getPublicUrl(`${idStr}/${validFiles[0].name}`).data.publicUrl;
+      }
+    }
+    if (!sourceUrl) {
+      sourceUrl = await getListingThumbnailFromStorage(idStr);
+    }
+    if (!sourceUrl || sourceUrl === BLANK_WHITE_IMAGE) {
+      return null;
+    }
+
+    const res = await fetch(sourceUrl);
+    if (!res.ok) return sourceUrl;
+    const blob = await res.blob();
+
+    const filePath = `${targetFilename}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from(ORDER_IMAGES_BUCKET)
+      .upload(filePath, blob, { upsert: true, contentType: blob.type || 'image/jpeg' });
+
+    if (uploadError) {
+      console.warn('Failed to snapshot image to order-images bucket:', uploadError.message);
+      return sourceUrl;
+    }
+
+    const { data: publicData } = supabase.storage.from(ORDER_IMAGES_BUCKET).getPublicUrl(filePath);
+    return publicData?.publicUrl || sourceUrl;
+  } catch (err) {
+    console.warn('snapshotListingImageToOrderBucket error:', err);
+    return null;
+  }
+}
 
