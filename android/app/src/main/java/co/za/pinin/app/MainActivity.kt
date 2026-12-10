@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,6 +35,10 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var connectivityObserver: ConnectivityObserver
     private lateinit var viewModel: MainViewModel
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) registerForFirebaseMessaging()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,7 +57,6 @@ class MainActivity : ComponentActivity() {
         createNotificationChannel()
 
         requestSystemNotificationPermission()
-        registerForFirebaseMessaging()
 
         // 6. Request storage permission at runtime if Android version < 13
         requestStoragePermissionIfNeeded()
@@ -68,7 +72,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val NOTIFICATION_PERMISSION_CODE = 1001
         const val STORAGE_PERMISSION_CODE = 1002
         const val DOWNLOAD_CHANNEL_ID = "pinin_downloads"
     }
@@ -110,28 +113,29 @@ class MainActivity : ComponentActivity() {
      * Request notification permission on Android 13+ (API 33+) using the real system dialog
      */
     private fun requestSystemNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    NOTIFICATION_PERMISSION_CODE
-                )
-            }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            registerForFirebaseMessaging()
+        } else {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     private fun registerForFirebaseMessaging() {
-        FirebaseMessaging.getInstance().token.addOnCompleteListener(this) { task ->
-            if (!task.isSuccessful) {
-                android.util.Log.w("PinInFCM", "FCM registration failed", task.exception)
-                return@addOnCompleteListener
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener(this) { task ->
+                if (!task.isSuccessful) {
+                    android.util.Log.w("PinInFCM", "FCM token registration failed", task.exception)
+                } else {
+                    android.util.Log.d("PinInFCM", "FCM token registration completed")
+                }
             }
-            android.util.Log.d("PinInFCM", "FCM registration completed")
+        } catch (error: Exception) {
+            android.util.Log.e("PinInFCM", "FCM token registration could not start", error)
         }
     }
 

@@ -17,35 +17,48 @@ if (Capacitor.isNativePlatform()) {
   // Android bottom navigation bar: white background (#ffffff) with dark buttons
   NavigationBar.setColor({ color: '#ffffff', darkButtons: true }).catch(() => {});
 
-  // Push Notifications initialization
   (async () => {
     try {
       const { PushNotifications } = await import('@capacitor/push-notifications');
+
       await PushNotifications.addListener('registration', (token) => {
-        console.log('Push registration success, token: ' + token.value);
+        try {
+          console.log('FCM registration token:', token.value);
+          window.alert('FCM Token: ' + token.value);
+        } catch (error) {
+          console.error('Unable to display FCM registration token:', error);
+        }
       });
 
       await PushNotifications.addListener('registrationError', (error) => {
-        console.error('Error on registration: ' + JSON.stringify(error));
+        console.error('FCM registration error:', error);
       });
 
       await PushNotifications.addListener('pushNotificationReceived', (notification) => {
-        console.log('Push notification received: ' + JSON.stringify(notification));
+        try {
+          console.log('Push notification received:', notification);
+        } catch (error) {
+          console.error('Unable to handle received push notification:', error);
+        }
       });
 
       await PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
-        console.log('Push notification action performed: ' + JSON.stringify(notification));
+        try {
+          console.log('Push notification action performed:', notification);
+        } catch (error) {
+          console.error('Unable to handle push notification action:', error);
+        }
       });
 
-      let permStatus = await PushNotifications.checkPermissions();
-      if (permStatus.receive === 'prompt') {
-        permStatus = await PushNotifications.requestPermissions();
+      let permission = await PushNotifications.checkPermissions();
+      if (permission.receive !== 'granted' && permission.receive !== 'denied') {
+        permission = await PushNotifications.requestPermissions();
       }
-      if (permStatus.receive === 'granted') {
+      if (permission.receive === 'granted') {
         await PushNotifications.register();
       }
-    } catch (e) {
-      console.warn('Push Notifications init error:', e);
+    } catch (error) {
+      console.error('FCM initialization failed:', error);
     }
   })();
 }

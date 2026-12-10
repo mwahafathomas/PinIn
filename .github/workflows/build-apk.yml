@@ -19,34 +19,25 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - name: Preserve Firebase configuration
+        run: cp android/app/google-services.json "$RUNNER_TEMP/google-services.json"
       - name: Clean old android
         run: rm -rf android
       - name: Install dependencies
-        run: |
-          npm install --legacy-peer-deps
-          npm install @capacitor/core@5 @capacitor/cli@5 @capacitor/android@5 @capacitor/camera @capacitor/network @capacitor/share --legacy-peer-deps
+        run: npm install --legacy-peer-deps
       - name: Build web
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
-      - name: Create Capacitor config
-        run: echo '{"appId":"com.pinin.app","appName":"PinIn","webDir":"dist"}' > capacitor.config.json
       - name: Add Android platform fresh
+        run: npx cap add android
+      - name: Configure Firebase Cloud Messaging
         run: |
-          npx @capacitor/cli add android
-          npx @capacitor/cli copy android
-      - name: Fix compileSdk and Gradle
-        run: |
-          sed -i "s/compileSdkVersion = .*/compileSdkVersion = 36/" android/variables.gradle
-          sed -i "s/targetSdkVersion = .*/targetSdkVersion = 36/" android/variables.gradle
-          sed -i "s/minSdkVersion = .*/minSdkVersion = 24/" android/variables.gradle
-          sed -i -E "s/(com.android.tools.build:gradle:)[0-9.]+/\18.9.1/" android/build.gradle
-          sed -i "s/gradle-.*-all.zip/gradle-8.11.1-all.zip/" android/gradle/wrapper/gradle-wrapper.properties
-      - name: Force old androidx core
-        run: |
-          sed -i "s/androidxCoreKtxVersion = .*/androidxCoreKtxVersion = '1.12.0'/" android/variables.gradle
-          sed -i "s/androidxCoreVersion = .*/androidxCoreVersion = '1.12.0'/" android/variables.gradle
+          cp "$RUNNER_TEMP/google-services.json" android/app/google-services.json
+          npx cap sync android
+          sed -i "/id 'com.android.application'/a\\    id 'com.google.gms.google-services' version '4.4.2'" android/app/build.gradle
+          grep -q "id 'com.google.gms.google-services'" android/app/build.gradle
       - name: Verify app icon and splash assets
         run: |
           test -s resources/icon.png
