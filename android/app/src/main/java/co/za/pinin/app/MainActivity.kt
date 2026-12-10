@@ -21,7 +21,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import co.za.pinin.app.connectivity.ConnectivityObserver
 import co.za.pinin.app.connectivity.NetworkConnectivityObserver
 import co.za.pinin.app.ui.OfflineScreen
@@ -29,8 +28,7 @@ import co.za.pinin.app.ui.screens.CartScreen
 import co.za.pinin.app.ui.screens.HomeScreen
 import co.za.pinin.app.ui.screens.ListingDetailScreen
 import co.za.pinin.app.ui.theme.PinInTheme
-import com.onesignal.OneSignal
-import kotlinx.coroutines.launch
+import com.google.firebase.messaging.FirebaseMessaging
 
 class MainActivity : ComponentActivity() {
 
@@ -53,18 +51,8 @@ class MainActivity : ComponentActivity() {
         // 4. Create Notification Channel for Android 8+
         createNotificationChannel()
 
-        // 2. In MainActivity.kt initialize OneSignal on app start
-        OneSignal.initWithContext(this, "47242cd4-ecdc-4348-82aa-0274bee57d27")
-        lifecycleScope.launch {
-            try {
-                OneSignal.Notifications.requestPermission(true)
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-
-        // 3 & 6. FIX THE CRASH BUG & Show Real System Permission Dialog on Android 13+
         requestSystemNotificationPermission()
+        registerForFirebaseMessaging()
 
         // 6. Request storage permission at runtime if Android version < 13
         requestStoragePermissionIfNeeded()
@@ -87,7 +75,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Create Notification Channels for Android 8+
-     * Channel 1: pinin_default (OneSignal push notifications)
+     * Channel 1: pinin_default (Firebase Cloud Messaging)
      * Channel 2: pinin_downloads (Invoice download completed notifications)
      */
     private fun createNotificationChannel() {
@@ -134,6 +122,16 @@ class MainActivity : ComponentActivity() {
                     NOTIFICATION_PERMISSION_CODE
                 )
             }
+        }
+    }
+
+    private fun registerForFirebaseMessaging() {
+        FirebaseMessaging.getInstance().token.addOnCompleteListener(this) { task ->
+            if (!task.isSuccessful) {
+                android.util.Log.w("PinInFCM", "FCM registration failed", task.exception)
+                return@addOnCompleteListener
+            }
+            android.util.Log.d("PinInFCM", "FCM registration completed")
         }
     }
 

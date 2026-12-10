@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Bell, Check, X, ShieldAlert } from 'lucide-react';
-import { requestOneSignalPermission, getNotificationPermissionStatus } from '../services/oneSignalService';
+import { Capacitor } from '@capacitor/core';
+import { PushNotifications } from '@capacitor/push-notifications';
 
 interface NotificationPermissionBannerProps {
   onPermissionChanged?: (granted: boolean) => void;
@@ -18,44 +19,47 @@ export const NotificationPermissionBanner: React.FC<NotificationPermissionBanner
   const [isDismissed, setIsDismissed] = useState<boolean>(false);
 
   useEffect(() => {
-    const status = getNotificationPermissionStatus();
-    setPermission(status);
-    console.log('[OneSignal Banner] Initial permission status:', status);
+    (async () => {
+      try {
+        if (Capacitor.isNativePlatform()) {
+          const status = await PushNotifications.checkPermissions();
+          const perm = status.receive === 'granted' ? 'granted' : status.receive === 'denied' ? 'denied' : 'default';
+          setPermission(perm);
+        } else if (typeof window !== 'undefined' && 'Notification' in window) {
+          const perm = Notification.permission === 'granted' ? 'granted' : Notification.permission === 'denied' ? 'denied' : 'default';
+          setPermission(perm);
+        }
+      } catch {}
+    })();
+  }, []);
 
-    const handlePermissionChange = (e: any) => {
-      const granted = e.detail?.granted;
-      console.log('[OneSignal Banner] Event received. Granted:', granted);
-      setPermission(granted ? 'granted' : getNotificationPermissionStatus());
-      if (onPermissionChanged) onPermissionChanged(Boolean(granted));
-    };
-
-    window.addEventListener('onesignal-permission-changed', handlePermissionChange);
-    return () => {
-      window.removeEventListener('onesignal-permission-changed', handlePermissionChange);
-    };
-  }, [onPermissionChanged]);
-
-  // If already granted or dismissed by user, don't show the banner
   if (permission === 'granted' || isDismissed) {
     return null;
   }
 
   const handleEnableClick = async () => {
     setIsRequesting(true);
-    console.log('[OneSignal UI] Custom "Enable Notifications" button clicked.');
     try {
-      const granted = await requestOneSignalPermission();
-      console.log('[OneSignal UI] requestOneSignalPermission returned:', granted);
-      if (granted) {
-        setPermission('granted');
-        if (onPermissionChanged) onPermissionChanged(true);
-      } else {
-        const current = getNotificationPermissionStatus();
-        setPermission(current);
-        console.log('[OneSignal UI] Current permission after prompt:', current);
+      if (Capacitor.isNativePlatform()) {
+        const res = await PushNotifications.requestPermissions();
+        if (res.receive === 'granted') {
+          await PushNotifications.register();
+          setPermission('granted');
+          if (onPermissionChanged) onPermissionChanged(true);
+        } else {
+          setPermission('denied');
+        }
+      } else if (typeof window !== 'undefined' && 'Notification' in window) {
+        const res = await Notification.requestPermission();
+        if (res === 'granted') {
+          setPermission('granted');
+          if (onPermissionChanged) onPermissionChanged(true);
+        } else {
+          setPermission('denied');
+        }
       }
     } catch (err) {
-      console.error('[OneSignal UI] Error requesting permission:', err);
+      console.error('Error requesting notification permission:', err);
     } finally {
       setIsRequesting(false);
     }

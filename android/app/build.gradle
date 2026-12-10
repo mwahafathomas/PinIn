@@ -75,8 +75,8 @@ dependencies {
     // Modern Image Loading with Coil for Jetpack Compose
     implementation 'io.coil-kt:coil-compose:2.7.0'
 
-    // OneSignal Android SDK v5 for Native Push Notifications
-    implementation 'com.onesignal:OneSignal:[5.0.0, 5.99.99]'
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
 
     // Tooling & Testing
     debugImplementation 'androidx.compose.ui:ui-tooling'

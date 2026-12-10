@@ -522,4 +522,3 @@ export async function snapshotListingImageToOrderBucket(
     return null;
   }
 }
-

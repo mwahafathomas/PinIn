@@ -1,7 +1,6 @@
 import { NotificationItem } from '../types/furniture';
 import { INITIAL_NOTIFICATIONS } from '../data/mockData';
 import { supabase } from '../supabaseClient';
-import { sendOneSignalPushNotification } from './oneSignalService';
 
 const NOTIFICATIONS_STORAGE_PREFIX = 'pinin_notifications_';
 const READ_NOTIFICATIONS_KEY = 'pinin_read_notification_ids';
@@ -238,7 +237,7 @@ export async function fetchSupabaseNotifications(userId?: string): Promise<Notif
 
 /**
  * Send an alert / notification to Supabase (can target a specific user or broadcast to all)
- * Also triggers OneSignal Mobile Push Notification automatically.
+ * The mobile app delivers remote notifications through Firebase Cloud Messaging.
  */
 export async function sendSupabaseNotification(payload: {
   userId?: string | null;
@@ -249,18 +248,7 @@ export async function sendSupabaseNotification(payload: {
   rejectionReason?: string;
 }): Promise<boolean> {
   try {
-    // 1. Send push notification to user's mobile device via OneSignal
-    sendOneSignalPushNotification({
-      userId: payload.userId,
-      title: payload.title,
-      message: payload.message,
-      data: {
-        type: payload.type || 'system',
-        targetItemId: payload.targetItemId,
-      },
-    }).catch((err) => console.warn('OneSignal background push dispatch note:', err));
-
-    // 2. Persist in Supabase notifications table
+    // Persist in Supabase notifications table
     const { error } = await supabase.from('notifications').insert([
       {
         user_id: payload.userId || null,

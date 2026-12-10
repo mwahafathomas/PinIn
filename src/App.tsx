@@ -96,13 +96,7 @@ import {
   mapSupabaseNotificationRow,
   SupabaseNotificationRow,
 } from './services/notificationsService';
-import {
-  initOneSignal,
-  getOneSignalAppId,
-  loginUserToOneSignal,
-  logoutUserFromOneSignal,
-  isInsideIframe,
-} from './services/oneSignalService';
+
 import {
   fetchUserProfile,
   getLocalUserProfile,
@@ -1259,35 +1253,7 @@ export default function App() {
       });
     };
 
-    // 0. Initialize OneSignal Push Notifications: OneSignal.init(appId) then requestPermission
-    const onesignalAppId = getOneSignalAppId();
-    if (typeof window !== 'undefined') {
-      window.OneSignalDeferred = window.OneSignalDeferred || [];
-      window.OneSignalDeferred.push(async (OneSignal: any) => {
-        try {
-          if (typeof OneSignal.init === 'function') {
-            try {
-              await OneSignal.init(onesignalAppId);
-            } catch {
-              await OneSignal.init({
-                appId: onesignalAppId,
-                allowLocalhostAsSecureOrigin: true,
-                notifyButton: { enable: false },
-                serviceWorkerPath: '/OneSignalSDKWorker.js',
-                serviceWorkerParam: { scope: '/' },
-              });
-            }
-          }
-        } catch (e) {
-          console.warn('OneSignal init error:', e);
-        }
-      });
-    }
 
-    // 0. Initialize OneSignal Push Notifications without auto-prompting on page load (Requirement 4)
-    initOneSignal(onesignalAppId).then(() => {
-      console.log('[OneSignal] Initialized.');
-    });
 
     // 1. Fetch fresh listings from Supabase
     fetchAllListings(true).then((items) => {
@@ -1370,7 +1336,7 @@ export default function App() {
           if (users && users.length > 0) setRegisteredUsers(users);
         });
 
-        loginUserToOneSignal(session.user.id, session.user.email, displayName);
+
 
         const storedNotifs = getStoredNotifications(session.user.id);
         setNotifications(storedNotifs);
@@ -1459,7 +1425,7 @@ export default function App() {
           profileCompleted: isUserProfileUpdated(session.user.id) || !!cachedProfile?.name,
         });
 
-        loginUserToOneSignal(session.user.id, session.user.email, displayName);
+
 
         const storedNotifs = getStoredNotifications(session.user.id);
         setNotifications(storedNotifs);
@@ -1503,7 +1469,7 @@ export default function App() {
           }
         });
       } else {
-        logoutUserFromOneSignal();
+
         setUser(INITIAL_USER);
         setUserOwnListings([]);
         setNotifications(getStoredNotifications());
@@ -2395,7 +2361,7 @@ export default function App() {
   const handleAuthSuccess = (authenticatedUser: UserAccount) => {
     setUser(authenticatedUser);
     if (authenticatedUser.id) {
-      loginUserToOneSignal(authenticatedUser.id, authenticatedUser.email, authenticatedUser.name);
+
     }
     goTo('/', -1);
     showToast('Welcome to PinIn!');
@@ -2404,7 +2370,7 @@ export default function App() {
   // Local-only Logout - does NOT affect sessions on other devices
   const handleLogout = async () => {
     try {
-      logoutUserFromOneSignal();
+
 
       // 1. Local signout only - DOES NOT affect other devices
       await supabase.auth.signOut({ scope: 'local' });

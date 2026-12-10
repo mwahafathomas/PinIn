@@ -16,6 +16,38 @@ if (Capacitor.isNativePlatform()) {
 
   // Android bottom navigation bar: white background (#ffffff) with dark buttons
   NavigationBar.setColor({ color: '#ffffff', darkButtons: true }).catch(() => {});
+
+  // Push Notifications initialization
+  (async () => {
+    try {
+      const { PushNotifications } = await import('@capacitor/push-notifications');
+      await PushNotifications.addListener('registration', (token) => {
+        console.log('Push registration success, token: ' + token.value);
+      });
+
+      await PushNotifications.addListener('registrationError', (error) => {
+        console.error('Error on registration: ' + JSON.stringify(error));
+      });
+
+      await PushNotifications.addListener('pushNotificationReceived', (notification) => {
+        console.log('Push notification received: ' + JSON.stringify(notification));
+      });
+
+      await PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
+        console.log('Push notification action performed: ' + JSON.stringify(notification));
+      });
+
+      let permStatus = await PushNotifications.checkPermissions();
+      if (permStatus.receive === 'prompt') {
+        permStatus = await PushNotifications.requestPermissions();
+      }
+      if (permStatus.receive === 'granted') {
+        await PushNotifications.register();
+      }
+    } catch (e) {
+      console.warn('Push Notifications init error:', e);
+    }
+  })();
 }
 
 // Detect if running inside Android APK wrapper / WebView / standalone app with notch

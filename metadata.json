@@ -1,6 +1,6 @@
 {
   "name": "PinIn",
-  "description": "PinIn - Modern Furniture Marketplace with Supabase Realtime and OneSignal Mobile Push Notifications",
+  "description": "PinIn - Modern Furniture Marketplace with Supabase Realtime and Firebase Cloud Messaging",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

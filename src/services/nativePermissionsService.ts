@@ -141,7 +141,7 @@ export async function requestNotificationPermission(): Promise<boolean> {
       }
     }
 
-    // 2. Web fallback (OneSignal / browser Notification API)
+    // 2. Web fallback using the browser Notification API
     if (typeof Notification !== 'undefined') {
       if (Notification.permission === 'granted') {
         return true;
