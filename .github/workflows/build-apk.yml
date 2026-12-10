@@ -36,7 +36,7 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/google-services.json" android/app/google-services.json
           npx cap sync android
-          sed -i "/id 'com.android.application'/a\\    id 'com.google.gms.google-services' version '4.4.2'" android/app/build.gradle
+          sed -i "/^plugins {/a\\    id 'com.google.gms.google-services' version '4.4.2'" android/app/build.gradle
           grep -q "id 'com.google.gms.google-services'" android/app/build.gradle
       - name: Verify app icon and splash assets
         run: |
