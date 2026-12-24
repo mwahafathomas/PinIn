@@ -4,6 +4,8 @@ plugins {
     id 'com.google.gms.google-services'
 }
 
+apply from: 'capacitor.build.gradle'
+
 android {
     namespace 'co.za.pinin.app'
     compileSdk 35
@@ -68,5 +70,3 @@ configurations.configureEach {
         'androidx.browser:browser:1.7.0'
     )
 }
-
-apply from: 'capacitor.build.gradle'
