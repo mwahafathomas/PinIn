@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val NOTIFICATION_PERMISSION_CODE = 1001
         const val STORAGE_PERMISSION_CODE = 1002
         const val DOWNLOAD_CHANNEL_ID = "pinin_downloads"
     }
