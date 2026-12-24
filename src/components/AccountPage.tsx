@@ -45,11 +45,12 @@ import {
   fetchUserRefunds,
   RefundRecord,
 } from '../services/returnsAndRefundsService';
-import { getCartCount } from '../services/cartService';
+import { getCartCount, subscribeToCart } from '../services/cartService';
 import { DeliveryAddressPage } from './DeliveryAddressPage';
 import { ReturnsFlowModal } from './ReturnsFlowModal';
 import { OrdersFlowModal } from './OrdersFlowModal';
 import { InvoicesFlowModal } from './InvoicesFlowModal';
+import { ItemsReviewsModal } from './ItemsReviewsModal';
 import { CreditsPage } from './CreditsPage';
 import { HelpSupportPage } from './HelpSupportPage';
 import { registerBackHandler } from '../utils/backNavigation';
@@ -114,10 +115,10 @@ export const AccountPage: React.FC<AccountPageProps> = ({
 
   // Full sub-pages for requested items
   const [activeModal, setActiveModal] = useState<
-    'settings' | 'returns' | 'invoices' | 'address-book' | 'help' | 'credits' | 'credits-refunds' | 'my-orders' | null
+    'settings' | 'returns' | 'invoices' | 'address-book' | 'help' | 'credits' | 'credits-refunds' | 'my-orders' | 'items-reviews' | null
   >(initialModal);
   const [returnsOrigin, setReturnsOrigin] = useState<'invoices' | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(user.isLoggedIn);
   const [isSubpageLoading, setIsSubpageLoading] = useState(false);
 
   // Invoices state
@@ -127,24 +128,53 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [refunds, setRefunds] = useState<RefundRecord[]>([]);
 
   useEffect(() => {
+    const unsub = subscribeToCart(() => {
+      setCartItemCount(getCartCount());
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!user.isLoggedIn) {
+      setOrders([]);
+      setRefunds([]);
+      setSelectedInvoice(null);
+      setCartItemCount(getCartCount());
+      setIsLoading(false);
+      return;
+    }
+
+    // Clear stale data from any previous account before loading this account's data
+    setOrders([]);
+    setRefunds([]);
+    setSelectedInvoice(null);
+    setCartItemCount(getCartCount());
+
     if (isOpen) {
       setIsLoading(true);
       const timer = setTimeout(() => {
         setIsLoading(false);
       }, 1200);
-      setCartItemCount(getCartCount());
       fetchUserOrders(user.email, user.id).then(setOrders);
       fetchUserRefunds(user.email).then(setRefunds);
       return () => clearTimeout(timer);
     }
-  }, [isOpen, user.email, user.id]);
+  }, [isOpen, user.isLoggedIn, user.email, user.id]);
 
   useEffect(() => {
     if (activeModal) {
       setIsSubpageLoading(true);
-      if (activeModal === 'credits-refunds') {
+      if (!user.isLoggedIn) {
+        setOrders([]);
+        setRefunds([]);
+      } else if (activeModal === 'credits-refunds') {
         fetchUserRefunds(user.email).then(setRefunds);
-      } else if (activeModal === 'my-orders') {
+      } else if (
+        activeModal === 'my-orders' ||
+        activeModal === 'invoices' ||
+        activeModal === 'returns' ||
+        activeModal === 'items-reviews'
+      ) {
         fetchUserOrders(user.email, user.id).then(setOrders);
       }
       const timer = setTimeout(() => {
@@ -152,7 +182,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       }, 1000);
       return () => clearTimeout(timer);
     }
-  }, [activeModal, user.email, user.id]);
+  }, [activeModal, user.isLoggedIn, user.email, user.id]);
 
   useEffect(() => {
     if (isOpen) {
@@ -263,7 +293,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     onClick={() => onOpenAuth?.('register')}
                     className="py-2.5 px-4 bg-white border border-gray-300 text-gray-800 font-extrabold text-xs rounded-xl hover:bg-gray-50 transition-colors cursor-pointer"
                   >
-                    Register
+                    Sign Up
                   </button>
                 </div>
               </div>
@@ -384,6 +414,21 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 className="w-full flex items-center justify-between py-3.5 px-2 hover:bg-gray-50 text-gray-800 text-left transition-colors cursor-pointer"
               >
                 <p className="text-xs sm:text-sm font-bold text-gray-900">Saved Items</p>
+              </button>
+
+              {/* 8b. Items reviews */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user.isLoggedIn) {
+                    onOpenAuth?.('signin');
+                    return;
+                  }
+                  setActiveModal('items-reviews');
+                }}
+                className="w-full flex items-center justify-between py-3.5 px-2 hover:bg-gray-50 text-gray-800 text-left transition-colors cursor-pointer"
+              >
+                <p className="text-xs sm:text-sm font-bold text-gray-900">Items reviews</p>
               </button>
 
               {/* 9. Legal */}
@@ -589,12 +634,22 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               />
             )}
 
+            {activeModal === 'items-reviews' && (
+              <ItemsReviewsModal
+                isOpen={true}
+                onClose={() => setActiveModal(null)}
+                orders={orders}
+                user={user}
+              />
+            )}
+
             {activeModal === 'address-book' && (
               <DeliveryAddressPage
                 isOpen={true}
                 onClose={() => setActiveModal(null)}
                 onSaveAddress={() => {}}
                 title="Address Book"
+                userEmail={user?.email}
               />
             )}
 

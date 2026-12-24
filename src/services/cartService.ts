@@ -1,5 +1,10 @@
 import { FurnitureItem } from '../types/furniture';
 import { supabase } from '../supabaseClient';
+import { snapshotListingImageToOrderBucket } from './storageService';
+import {
+  getActiveStoredUser,
+  getUserScopedKey,
+} from '../utils/userStorage';
 
 export interface CartItem {
   id: string; // unique cart entry id
@@ -17,56 +22,217 @@ export interface CartItem {
   size?: string;
 }
 
-const CART_STORAGE_KEY = 'pinin_cart_items_v1';
+const CART_STORAGE_BASE_KEY = 'pinin_cart_items_v2';
+const GUEST_CART_STORAGE_KEY = 'pinin_cart_items_v2_guest';
 const CART_EVENT_NAME = 'pinin_cart_updated';
 
-// Helper to get cart from localStorage
+function getCurrentCartStorageKey(): string {
+  return getUserScopedKey(CART_STORAGE_BASE_KEY) || GUEST_CART_STORAGE_KEY;
+}
+
+// Helper to get cart from localStorage scoped to the active signed-in user (or guest cart when signed out)
 export function getCartItems(): CartItem[] {
   try {
-    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    const storageKey = getCurrentCartStorageKey();
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    return parsed.filter((item: CartItem) => {
+      const key = item?.listingId || item?.id;
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   } catch {
     return [];
   }
 }
 
-// Sync to Supabase `user_cart_items` table
-async function syncCartItemToSupabase(item: CartItem) {
-  try {
-    let userEmail: string | undefined;
-    let userId: string | undefined;
+async function resolveActiveCartUser(
+  explicitUserId?: string,
+  explicitUserEmail?: string
+): Promise<{ id: string | null; email: string | null } | null> {
+  const stored = getActiveStoredUser();
+  let id = explicitUserId || stored?.id || null;
+  let email = explicitUserEmail || stored?.email || null;
+
+  if (id === 'guest' || id === 'guest_deleted') {
+    id = null;
+  }
+
+  if (!id && !email) {
     try {
-      const stored = localStorage.getItem('user_data');
-      if (stored) {
-        const u = JSON.parse(stored);
-        userEmail = u.email;
-        userId = u.id;
+      const { data } = await supabase.auth.getSession();
+      if (data?.session?.user) {
+        id = data.session.user.id || null;
+        email = data.session.user.email || null;
       }
     } catch {}
+  }
 
-    await supabase.from('user_cart_items').upsert([
-      {
-        id: item.id,
-        user_id: userId || null,
-        user_email: userEmail || null,
-        listing_id: item.listingId,
-        title: item.title,
-        price: item.price,
-        quantity: item.quantity,
-        image_url: item.imageUrl,
-        size: item.size || null,
-        updated_at: new Date().toISOString(),
-      },
-    ]);
+  if (!id && !email) return null;
+  return {
+    id: id ? String(id).trim() : null,
+    email: email ? String(email).trim().toLowerCase() : null,
+  };
+}
+
+// Sync to Supabase `user_cart_items` table with a durable image snapshot so deleting a listing won't break cart images
+async function syncCartItemToSupabase(item: CartItem) {
+  try {
+    const activeUser = await resolveActiveCartUser();
+    if (!activeUser) return;
+
+    const userKeyPart = (activeUser.id || activeUser.email || 'user').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const listingKeyPart = (item.listingId || item.id).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const snapshotUrl = await snapshotListingImageToOrderBucket(
+      item.listingId,
+      `cart_${userKeyPart}_${listingKeyPart}`,
+      item.imageUrl
+    );
+    const durableImageUrl = snapshotUrl || item.imageUrl || '';
+
+    // Update local cart item with the durable snapshot URL if it changed
+    if (durableImageUrl && durableImageUrl !== item.imageUrl) {
+      const current = getCartItems();
+      const idx = current.findIndex((c) => c.listingId === item.listingId);
+      if (idx > -1) {
+        current[idx] = { ...current[idx], imageUrl: durableImageUrl };
+        saveCartItems(current);
+      }
+    }
+
+    const rowPayload = {
+      id: item.id,
+      user_id: activeUser.id,
+      user_email: activeUser.email,
+      listing_id: item.listingId,
+      title: item.title,
+      price: item.price,
+      quantity: item.quantity,
+      image_url: durableImageUrl || null,
+      size: item.size || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await supabase.from('user_cart_items').upsert([rowPayload]);
+    if (error) {
+      console.warn('user_cart_items upsert notice:', error.message);
+    }
+  } catch (err) {
+    console.warn('syncCartItemToSupabase error:', err);
+  }
+}
+
+// Fetch cart items from Supabase `user_cart_items` table and load item images from it
+export async function fetchCartItemsFromSupabase(
+  userId?: string,
+  userEmail?: string
+): Promise<CartItem[]> {
+  const localItems = getCartItems();
+  const activeUser = await resolveActiveCartUser(userId, userEmail);
+  if (!activeUser) return localItems;
+
+  try {
+    let rows: any[] | null = null;
+    let queryError: any = null;
+
+    if (activeUser.id) {
+      const res = await supabase
+        .from('user_cart_items')
+        .select('*')
+        .eq('user_id', activeUser.id)
+        .order('updated_at', { ascending: false });
+      rows = res.data;
+      queryError = res.error;
+    }
+
+    if ((!rows || rows.length === 0) && activeUser.email) {
+      const resByEmail = await supabase
+        .from('user_cart_items')
+        .select('*')
+        .ilike('user_email', activeUser.email)
+        .order('updated_at', { ascending: false });
+      if (!resByEmail.error && Array.isArray(resByEmail.data) && resByEmail.data.length > 0) {
+        rows = resByEmail.data;
+        queryError = null;
+      }
+    }
+
+    if (queryError || !Array.isArray(rows)) {
+      return localItems;
+    }
+
+    const localByListingId = new Map<string, CartItem>();
+    localItems.forEach((it) => {
+      const key = it.listingId || it.id;
+      if (key) localByListingId.set(key, it);
+    });
+
+    const mergedMap = new Map<string, CartItem>();
+
+    // Populate from `user_cart_items` first so every cart item image loads directly from `user_cart_items.image_url`
+    for (const row of rows) {
+      const listingId = String(row.listing_id || row.id || '').trim();
+      if (!listingId) continue;
+      if (mergedMap.has(listingId)) continue;
+
+      const localMatch = localByListingId.get(listingId);
+      const dbImageUrl =
+        typeof row.image_url === 'string' && row.image_url.trim().length > 0
+          ? row.image_url.trim()
+          : '';
+
+      mergedMap.set(listingId, {
+        id: String(row.id || localMatch?.id || `cart_${listingId}`),
+        listingId,
+        title: row.title || localMatch?.title || 'Item',
+        price: Number(row.price ?? localMatch?.price ?? 0) || 0,
+        imageUrl: dbImageUrl || localMatch?.imageUrl || '',
+        location: localMatch?.location || 'Gauteng',
+        condition: localMatch?.condition || 'Good',
+        sellerName: localMatch?.sellerName || 'PinIn Verified Seller',
+        sellerId: localMatch?.sellerId,
+        sellerEmail: localMatch?.sellerEmail,
+        quantity: Math.min(5, Math.max(1, Number(row.quantity ?? localMatch?.quantity ?? 1) || 1)),
+        addedAt: row.updated_at || row.created_at || localMatch?.addedAt || new Date().toISOString(),
+        size: row.size || localMatch?.size || undefined,
+      });
+    }
+
+    // Preserve any local-only items not yet synced to Supabase and sync them
+    for (const localItem of localItems) {
+      const key = localItem.listingId || localItem.id;
+      if (!key || mergedMap.has(key)) continue;
+      mergedMap.set(key, localItem);
+      syncCartItemToSupabase(localItem);
+    }
+
+    const mergedItems = Array.from(mergedMap.values());
+    saveCartItems(mergedItems);
+    return mergedItems;
+  } catch (err) {
+    console.warn('fetchCartItemsFromSupabase error:', err);
+    return localItems;
+  }
+}
+
+// Notify listeners when auth user changes or cart updates
+export function notifyCartChanged(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CART_EVENT_NAME, { detail: getCartItems() }));
+    }
   } catch {}
 }
 
 // Helper to save cart to localStorage and trigger change event
 function saveCartItems(items: CartItem[]): void {
   try {
-    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
+    const storageKey = getCurrentCartStorageKey();
+    localStorage.setItem(storageKey, JSON.stringify(items));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(CART_EVENT_NAME, { detail: items }));
     }
@@ -75,27 +241,53 @@ function saveCartItems(items: CartItem[]): void {
   }
 }
 
-function isUserSignedIn(): boolean {
+// Merge any items added while signed out into the newly signed-in user's cart
+export function mergeGuestCartIntoUserCart(): void {
   try {
-    const raw = localStorage.getItem('user_data');
-    if (raw) {
-      const u = JSON.parse(raw);
-      if (u && (u.isLoggedIn || u.id)) return true;
+    const userKey = getUserScopedKey(CART_STORAGE_BASE_KEY);
+    if (!userKey) return;
+
+    const guestRaw = localStorage.getItem(GUEST_CART_STORAGE_KEY);
+    if (!guestRaw) return;
+
+    const guestItems: CartItem[] = JSON.parse(guestRaw);
+    if (!Array.isArray(guestItems) || guestItems.length === 0) {
+      localStorage.removeItem(GUEST_CART_STORAGE_KEY);
+      return;
     }
-    const token = localStorage.getItem('user_token');
-    if (token) return true;
-  } catch {}
-  return false;
+
+    const userRaw = localStorage.getItem(userKey);
+    const userItems: CartItem[] = userRaw ? JSON.parse(userRaw) : [];
+    const merged = Array.isArray(userItems) ? [...userItems] : [];
+
+    for (const guestItem of guestItems) {
+      const existingIndex = merged.findIndex(
+        (c) => c.listingId === guestItem.listingId
+      );
+      if (existingIndex > -1) {
+        merged[existingIndex].quantity = Math.min(5, merged[existingIndex].quantity + (guestItem.quantity || 1));
+        if (guestItem.size) {
+          merged[existingIndex].size = guestItem.size;
+        }
+        syncCartItemToSupabase(merged[existingIndex]);
+      } else {
+        merged.push(guestItem);
+        syncCartItemToSupabase(guestItem);
+      }
+    }
+
+    localStorage.setItem(userKey, JSON.stringify(merged));
+    localStorage.removeItem(GUEST_CART_STORAGE_KEY);
+    notifyCartChanged();
+  } catch {
+    // Ignore merge errors
+  }
 }
 
 // Add item to cart (if already in cart with same size, increment quantity - max 5)
-// Only allowed for signed in users
+// Allowed for both signed-in users and guests
 export function addToCart(item: FurnitureItem, quantity: number = 1, size?: string): CartItem[] {
   const current = getCartItems();
-  if (!isUserSignedIn()) {
-    console.warn('[Cart] Anonymous users cannot add items to cart. Please sign in.');
-    return current;
-  }
   const selectedSize = size || item.itemSize || (item as any).size || undefined;
   const existingIndex = current.findIndex(
     (c) => c.listingId === item.id && (!selectedSize || c.size === selectedSize)
@@ -138,9 +330,26 @@ export function removeFromCart(listingId: string): CartItem[] {
   const current = getCartItems();
   const updated = current.filter((c) => c.listingId !== listingId);
   saveCartItems(updated);
-  try {
-    supabase.from('user_cart_items').delete().eq('listing_id', listingId).then();
-  } catch {}
+  resolveActiveCartUser()
+    .then((activeUser) => {
+      if (!activeUser) return;
+      if (activeUser.id) {
+        supabase
+          .from('user_cart_items')
+          .delete()
+          .eq('listing_id', listingId)
+          .eq('user_id', activeUser.id)
+          .then();
+      } else if (activeUser.email) {
+        supabase
+          .from('user_cart_items')
+          .delete()
+          .eq('listing_id', listingId)
+          .ilike('user_email', activeUser.email)
+          .then();
+      }
+    })
+    .catch(() => {});
   return updated;
 }
 

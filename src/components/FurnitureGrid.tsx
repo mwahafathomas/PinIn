@@ -115,9 +115,9 @@ export const FurnitureGrid: React.FC<FurnitureGridProps> = ({
     <div className="w-full max-w-md md:max-w-7xl mx-auto px-3.5 md:px-6 lg:px-8 pt-3.5 pb-8 md:pt-6 md:pb-12">
       {/* 2-column on mobile, 3-column on tablet and desktop */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-3 gap-3 md:gap-6">
-        {visibleItems.map((item) => (
+        {visibleItems.map((item, idx) => (
           <FurnitureCard
-            key={item.id}
+            key={`${item.id}-${idx}`}
             item={item}
             isSaved={savedItemIds.includes(item.id)}
             onSelect={onSelectItem}

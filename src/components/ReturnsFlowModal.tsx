@@ -60,15 +60,15 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
     if (order.imageUrl && !failedImages[order.imageUrl]) {
       return order.imageUrl;
     }
-    if (order.images && order.images.length > 0) {
-      const found = order.images.find((img) => img && !failedImages[img]);
-      if (found) return found;
-    }
     if (order.items && order.items.length > 0) {
       const found = order.items.find((i) => i.imageUrl && !failedImages[i.imageUrl])?.imageUrl;
       if (found) return found;
     }
-    return order.imageUrl || '';
+    if (order.images && order.images.length > 0) {
+      const found = order.images.find((img) => img && !failedImages[img]);
+      if (found) return found;
+    }
+    return '';
   };
 
   // Reset states when closing
@@ -331,19 +331,14 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
             {/* 5: place words like "learn more about our return policy", make "Return policy" clickable */}
             <p className="text-center text-xs text-gray-600 font-medium">
               learn more about our{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenPolicies) {
-                    onOpenPolicies();
-                  } else {
-                    setShowPolicyOverlay(true);
-                  }
-                }}
+              <a
+                href="https://www.pinin.co.za/returns-refunds"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="text-[#2D8EDE] font-extrabold underline hover:text-[#2579BE] cursor-pointer"
               >
                 Return policy
-              </button>
+              </a>
             </p>
           </footer>
         </div>
@@ -393,7 +388,7 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
                         setStep(30);
                       }
                     }}
-                    className={`grid grid-cols-2 divide-x divide-gray-300 w-full min-h-[140px] transition-colors ${
+                    className={`grid grid-cols-2 divide-x divide-gray-300 last:border-b last:border-gray-300 w-full min-h-[140px] transition-colors ${
                       isReturnable
                         ? 'hover:bg-blue-50/30 cursor-pointer active:scale-[0.99]'
                         : 'opacity-70 cursor-not-allowed bg-gray-50/40'
@@ -665,7 +660,7 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
       {/* Exchange Only Notice Popup Modal */}
       {showExchangeNoticePopup && (
         <div
-          className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-60 bg-black/60 flex items-center justify-center p-4 animate-in fade-in duration-150"
           onClick={() => setShowExchangeNoticePopup(false)}
         >
           <div

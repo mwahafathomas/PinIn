@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
 import { fetchHelpByCategory, HelpItem } from '../services/helpSupportService';
 import { registerBackHandler } from '../utils/backNavigation';
@@ -83,92 +84,6 @@ export const HelpSupportPage: React.FC<HelpSupportPageProps> = ({
   };
 
   // =========================================================================
-  // SUBPAGE: Questions & Answers for selected category (3 to 9)
-  // =========================================================================
-  if (selectedCategory) {
-    return (
-      <div className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none animate-in slide-in-from-right duration-200">
-        {/* Top Header Bar */}
-        <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200">
-          <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between relative">
-            {/* Go back option (<) on top left */}
-            <button
-              type="button"
-              onClick={() => setSelectedCategory(null)}
-              aria-label="Go back to help categories"
-              className="p-2 -ml-2 rounded-lg text-gray-800 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D8EDE] cursor-pointer"
-            >
-              <ChevronLeft className="w-6 h-6 stroke-[2.5] text-[#2D8EDE]" />
-            </button>
-
-            {/* Selected category topic in the center */}
-            <div className="absolute left-1/2 -translate-x-1/2">
-              <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
-                {selectedCategory}
-              </span>
-            </div>
-
-            <div className="w-8" aria-hidden="true" />
-          </div>
-        </header>
-
-        {/* Questions and Answers Content */}
-        <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-4">
-          {isLoading ? (
-            <div className="divide-y divide-gray-200 animate-pulse pt-2">
-              <div className="py-4 space-y-2">
-                <div className="h-4 w-48 bg-gray-200 rounded" />
-                <div className="h-3 w-64 bg-gray-100 rounded" />
-              </div>
-              <div className="py-4 space-y-2">
-                <div className="h-4 w-40 bg-gray-200 rounded" />
-                <div className="h-3 w-56 bg-gray-100 rounded" />
-              </div>
-            </div>
-          ) : questions.length > 0 ? (
-            <div className="divide-y divide-gray-200 border-t border-b border-gray-200">
-              {questions.map((item) => {
-                const isExpanded = expandedId === item.id;
-                return (
-                  <div key={item.id} className="py-3.5">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                      className="w-full flex items-center justify-between text-left gap-3 group cursor-pointer"
-                    >
-                      <span className="text-xs sm:text-sm font-bold text-gray-900 group-hover:text-[#2D8EDE] transition-colors">
-                        {item.question}
-                      </span>
-                      {isExpanded ? (
-                        <ChevronDown className="w-4 h-4 text-[#2D8EDE] shrink-0" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-[#2D8EDE] shrink-0 transition-colors" />
-                      )}
-                    </button>
-
-                    {isExpanded && (
-                      <div className="pt-2 pb-1 text-xs text-gray-600 leading-relaxed font-normal whitespace-pre-line animate-in fade-in duration-150">
-                        {item.answer}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="py-16 text-center space-y-2">
-              <p className="text-sm font-bold text-gray-800">No questions added yet</p>
-              <p className="text-xs text-gray-500 max-w-xs mx-auto">
-                Questions and answers updated in your Supabase table will appear here.
-              </p>
-            </div>
-          )}
-        </main>
-      </div>
-    );
-  }
-
-  // =========================================================================
   // MAIN HELP & SUPPORT PAGE (Items 1 to 10 as in Sketch)
   // =========================================================================
   return (
@@ -228,6 +143,97 @@ export const HelpSupportPage: React.FC<HelpSupportPageProps> = ({
           </button>
         </div>
       </main>
+
+      {/* SUBPAGE: Questions & Answers for selected category (3 to 9) */}
+      <AnimatePresence>
+        {selectedCategory && (
+          <motion.div
+            key={selectedCategory}
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-70 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none"
+          >
+            {/* Top Header Bar */}
+            <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200">
+              <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between relative">
+                {/* Go back option (<) on top left */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory(null)}
+                  aria-label="Go back to help categories"
+                  className="p-2 -ml-2 rounded-lg text-gray-800 hover:bg-gray-100 active:scale-95 transition-transform flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D8EDE] cursor-pointer"
+                >
+                  <ChevronLeft className="w-6 h-6 stroke-[2.5] text-[#2D8EDE]" />
+                </button>
+
+                {/* Selected category topic in the center */}
+                <div className="absolute left-1/2 -translate-x-1/2">
+                  <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans">
+                    {selectedCategory}
+                  </span>
+                </div>
+
+                <div className="w-8" aria-hidden="true" />
+              </div>
+            </header>
+
+            {/* Questions and Answers Content */}
+            <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 md:px-6 py-4">
+              {isLoading ? (
+                <div className="divide-y divide-gray-200 animate-pulse pt-2">
+                  <div className="py-4 space-y-2">
+                    <div className="h-4 w-48 bg-gray-200 rounded" />
+                    <div className="h-3 w-64 bg-gray-100 rounded" />
+                  </div>
+                  <div className="py-4 space-y-2">
+                    <div className="h-4 w-40 bg-gray-200 rounded" />
+                    <div className="h-3 w-56 bg-gray-100 rounded" />
+                  </div>
+                </div>
+              ) : questions.length > 0 ? (
+                <div className="divide-y divide-gray-200 border-t border-b border-gray-200">
+                  {questions.map((item) => {
+                    const isExpanded = expandedId === item.id;
+                    return (
+                      <div key={item.id} className="py-3.5">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                          className="w-full flex items-center justify-between text-left gap-3 group cursor-pointer"
+                        >
+                          <span className="text-xs sm:text-sm font-bold text-gray-900 group-hover:text-[#2D8EDE] transition-colors">
+                            {item.question}
+                          </span>
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-[#2D8EDE] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-[#2D8EDE] shrink-0 transition-colors" />
+                          )}
+                        </button>
+
+                        {isExpanded && (
+                          <div className="pt-2 pb-1 text-xs text-gray-600 leading-relaxed font-normal whitespace-pre-line animate-in fade-in duration-150">
+                            {item.answer}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-16 text-center space-y-2">
+                  <p className="text-sm font-bold text-gray-800">No questions added yet</p>
+                  <p className="text-xs text-gray-500 max-w-xs mx-auto">
+                    Questions and answers updated in your Supabase table will appear here.
+                  </p>
+                </div>
+              )}
+            </main>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

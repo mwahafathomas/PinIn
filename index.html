@@ -20,15 +20,23 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,300..800;1,300..800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
     <style>
-      /* Ensure pure white background across all containers to eliminate jump/flash on resume */
+      /* Ensure pure white background and zero overscroll/bounce across root containers */
       html, body, #root {
         background-color: #ffffff !important;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        overscroll-behavior: none !important;
       }
-      /* Hide scrollbars globally across the entire app for all browsers */
+      /* Hide scrollbars and disable overscroll bounce globally across all browsers */
       *, *::before, *::after, html, body, #root {
         scrollbar-width: none !important;
         -ms-overflow-style: none !important;
+        overscroll-behavior: none !important;
       }
       *::-webkit-scrollbar,
       html::-webkit-scrollbar,

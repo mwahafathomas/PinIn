@@ -27,29 +27,56 @@ export async function submitListingReport(
   customDetails?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const reportRow: SupabaseReportRow = {
-      id: `rep-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      listing_id: item.id,
-      listing_title: item.title,
-      listing_price: item.price,
-      listing_image: item.imageUrl,
-      seller_id: item.seller.id,
-      seller_name: item.seller.name,
-      reporter_id: reporter?.id || 'anonymous_reporter',
-      reporter_name: reporter?.name || 'PinIn User',
-      reporter_email: reporter?.email || null,
-      reason: reason,
-      details: customDetails?.trim()
-        ? `[${reason}] ${customDetails.trim()}`
-        : `Reported from listing page for item "${item.title}" in ${item.location} (Reason: ${reason})`,
-      status: 'pending',
+    const listing_id = item.id;
+    const listing_title = item.title;
+    const listing_price = item.price;
+    const listing_image = item.imageUrl || '';
+    const seller_id = item.seller?.id || '';
+    const seller_name = item.seller?.name || '';
+    const reporter_name = reporter?.name || 'PinIn User';
+    const reporter_email = reporter?.email || '';
+    const details = customDetails?.trim() || '';
+
+    const reportPayload = {
+      listing_id,
+      listing_title,
+      listing_price,
+      listing_image,
+      seller_id,
+      seller_name,
+      reporter_name,
+      reporter_email,
+      reason,
+      details,
     };
 
-    const { error } = await supabase.from('reports').insert([reportRow]);
+    const { error } = await supabase.from('reports').insert([reportPayload]);
 
     if (error) {
       console.warn('Supabase report submission note:', error.message);
       return { success: false, error: error.message };
+    }
+
+    try {
+      const { error: fnError } = await supabase.functions.invoke('smooth-responder', {
+        body: {
+          listing_id,
+          listing_title,
+          listing_price,
+          listing_image,
+          seller_id,
+          seller_name,
+          reporter_name,
+          reporter_email,
+          reason,
+          details,
+        },
+      });
+      if (fnError) {
+        console.warn('Supabase smooth-responder note:', fnError.message);
+      }
+    } catch (fnErr) {
+      console.warn('Supabase smooth-responder invoke error:', fnErr);
     }
 
     return { success: true };

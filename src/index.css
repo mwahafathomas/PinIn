@@ -59,6 +59,7 @@ p, .description, .location {
 *::after {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
+  overscroll-behavior: none !important;
   -webkit-user-select: none;
   -moz-user-select: none;
   -ms-user-select: none;
@@ -100,6 +101,41 @@ ul::-webkit-scrollbar {
   background: transparent !important;
 }
 
+/* Contact Us page only: completely hide vertical scrollbar while keeping touch scroll */
+.contact-us-page {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  scrollbar-color: transparent transparent !important;
+  -webkit-overflow-scrolling: touch;
+}
+.contact-us-page::-webkit-scrollbar,
+.contact-us-page::-webkit-scrollbar-track,
+.contact-us-page::-webkit-scrollbar-thumb,
+.contact-us-page::-webkit-scrollbar-button,
+.contact-us-page::-webkit-scrollbar-corner {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+  -webkit-appearance: none !important;
+}
+.contact-us-page * {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  scrollbar-color: transparent transparent !important;
+}
+.contact-us-page *::-webkit-scrollbar,
+.contact-us-page *::-webkit-scrollbar-track,
+.contact-us-page *::-webkit-scrollbar-thumb,
+.contact-us-page *::-webkit-scrollbar-button,
+.contact-us-page *::-webkit-scrollbar-corner {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+  -webkit-appearance: none !important;
+}
+
 @layer base {
   html {
     background-color: #ffffff;
@@ -117,8 +153,16 @@ ul::-webkit-scrollbar {
     background-color: #ffffff !important;
     font-family: var(--font-main);
     -webkit-tap-highlight-color: transparent;
-    overflow-x: hidden;
-    overscroll-behavior-y: contain;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none !important;
+  }
+
+  main,
+  .overflow-y-auto {
     -webkit-overflow-scrolling: touch;
   }
 }
