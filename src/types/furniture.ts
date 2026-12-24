@@ -41,6 +41,8 @@ export interface FurnitureItem {
   // New Marketplace Fields
   soldBy?: string;
   deliveryEstimation?: string;
+  deliveryAndReturns?: string;
+  aboutThisBrand?: string;
   inStock?: boolean | string;
   warranty?: boolean | string;
   returns?: boolean | string;
@@ -50,6 +52,7 @@ export interface FurnitureItem {
   // Home Sections & Category Order
   trendingTag?: string;
   whatYouMightLike?: string;
+  itemsYouMightLike?: string[];
   electronics?: string;
   categoryOrder?: number;
   showAtHomePage?: string;
@@ -65,6 +68,9 @@ export interface FurnitureItem {
   isSupplierProduct?: boolean;
   itemSize?: string;
   shoeSize?: string;
+  sizeAvailability?: Partial<Record<'S' | 'M' | 'L' | 'X' | 'XL', boolean>>;
+  isAccessory?: boolean;
+  justDropped?: boolean;
   // Availability & Stock Status
   availabilityStatus?: string;
   stockType?: string; // 'made to order' | 'in stock'
@@ -163,6 +169,7 @@ export interface UserAccount {
   name: string;
   surname?: string;
   bio?: string;
+  gender?: string;
   email: string;
   avatar: string;
   phone: string;

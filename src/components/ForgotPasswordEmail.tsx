@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronLeft,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { supabase } from '../supabaseClient';
+import { registerBackHandler } from '../utils/backNavigation';
 
 interface ForgotPasswordEmailProps {
   onBack?: () => void;
@@ -36,9 +37,19 @@ export const ForgotPasswordEmail: React.FC<ForgotPasswordEmailProps> = ({
     if (onBack) {
       onBack();
     } else {
-      navigate('/login');
+      navigate('/login', { replace: true });
     }
   };
+
+  const handleBackRef = useRef(handleBack);
+  handleBackRef.current = handleBack;
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      handleBackRef.current();
+      return true;
+    });
+  }, []);
 
   const handleTabSignIn = () => {
     if (onNavigateToSignIn) {
@@ -198,7 +209,7 @@ export const ForgotPasswordEmail: React.FC<ForgotPasswordEmailProps> = ({
                 onClick={handleTabRegister}
                 className="flex-1 py-2.5 px-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center cursor-pointer text-gray-700 hover:text-gray-900 hover:bg-white/60"
               >
-                Register
+                Sign Up
               </button>
             </div>
 

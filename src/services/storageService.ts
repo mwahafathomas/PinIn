@@ -403,45 +403,76 @@ export async function fetchListingImagesFromStorage(userId: string): Promise<str
   }
 }
 
-// In-memory cache for listing thumbnails to prevent repetitive network requests
+// In-memory caches for listing images to prevent repetitive network requests
 const listingThumbnailCache = new Map<string, string>();
+const listingAllImagesCache = new Map<string, string[]>();
 
-/**
- * Fetch home page thumbnail from Supabase Storage bucket 'listing-images'
- * Folder name is exactly listing.id.
- * Retrieves first file's public URL; falls back to BLANK_WHITE_IMAGE if no images or error.
- */
-export async function getListingThumbnailFromStorage(listingId: string | number): Promise<string> {
-  if (!listingId) return BLANK_WHITE_IMAGE;
-  const idStr = listingId.toString().trim();
-  if (!idStr) return BLANK_WHITE_IMAGE;
+interface BucketEntry {
+  name: string;
+  id: string | null;
+}
 
-  if (listingThumbnailCache.has(idStr)) {
-    return listingThumbnailCache.get(idStr)!;
+const ROOT_LIST_CACHE_TTL_MS = 60 * 1000;
+let rootBucketEntriesCache: { entries: BucketEntry[]; timestamp: number } | null = null;
+let rootBucketInFlight: Promise<BucketEntry[]> | null = null;
+
+async function getRootListingBucketEntries(): Promise<BucketEntry[]> {
+  const now = Date.now();
+  if (rootBucketEntriesCache && now - rootBucketEntriesCache.timestamp < ROOT_LIST_CACHE_TTL_MS) {
+    return rootBucketEntriesCache.entries;
+  }
+  if (rootBucketInFlight) {
+    return rootBucketInFlight;
   }
 
-  try {
-    const { data: files, error } = await supabase.storage.from(LISTING_IMAGES_BUCKET).list(idStr);
-    if (!error && files && files.length > 0) {
-      const validFiles = files.filter((f) => !f.name.startsWith('.'));
-      if (validFiles.length > 0) {
-        const { data } = supabase.storage.from(LISTING_IMAGES_BUCKET).getPublicUrl(`${idStr}/${validFiles[0].name}`);
-        if (data?.publicUrl) {
-          listingThumbnailCache.set(idStr, data.publicUrl);
-          return data.publicUrl;
-        }
+  rootBucketInFlight = (async (): Promise<BucketEntry[]> => {
+    try {
+      const { data, error } = await supabase.storage
+        .from(LISTING_IMAGES_BUCKET)
+        .list('', { limit: 1000 });
+      if (!error && Array.isArray(data)) {
+        const entries: BucketEntry[] = data.map((f) => ({
+          name: f.name,
+          id: f.id ?? null,
+        }));
+        rootBucketEntriesCache = { entries, timestamp: Date.now() };
+        return entries;
       }
+    } catch (err) {
+      console.warn(`Error listing root of ${LISTING_IMAGES_BUCKET}:`, err);
+    } finally {
+      rootBucketInFlight = null;
     }
-  } catch (err) {
-    console.warn(`Error fetching thumbnail from ${LISTING_IMAGES_BUCKET}/${idStr}:`, err);
-  }
+    return rootBucketEntriesCache?.entries || [];
+  })();
 
-  return BLANK_WHITE_IMAGE;
+  return rootBucketInFlight;
+}
+
+function matchesListingIdName(entryName: string, listingId: string): boolean {
+  const nameLower = entryName.trim().toLowerCase();
+  const idLower = listingId.trim().toLowerCase();
+  if (!nameLower || !idLower) return false;
+  if (nameLower === idLower) return true;
+  const withoutExt = nameLower.replace(/\.[^/.]+$/, '').trim();
+  return withoutExt === idLower;
+}
+
+function sortStorageFilesByName<T extends { name: string }>(files: T[]): T[] {
+  return [...files].sort((a, b) =>
+    a.name.trim().localeCompare(b.name.trim(), undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    })
+  );
 }
 
 /**
- * Fetch ALL images for a single listing from Supabase Storage bucket 'listing-images'
- * Folder name is exactly listing.id.
+ * Fetch ALL images for a single listing from Supabase Storage bucket 'listing-images'.
+ * Supports BOTH:
+ * 1. Folder named exactly listing.id (e.g. listing-images/{listing.id}/image 1.jpg, image 2.jpg...)
+ * 2. Direct file in bucket root whose name matches listing.id (e.g. listing-images/Listing 2 or Listing 2.jpg)
+ * Sorts images naturally by filename so image 1 is #1 (and home cover), image 2 is #2, image 3 is #3, etc.
  * Returns array of public URLs; falls back to [BLANK_WHITE_IMAGE] if empty or error.
  */
 export async function getListingAllImagesFromStorage(listingId: string | number): Promise<string[]> {
@@ -449,26 +480,111 @@ export async function getListingAllImagesFromStorage(listingId: string | number)
   const idStr = listingId.toString().trim();
   if (!idStr) return [BLANK_WHITE_IMAGE];
 
+  const cacheKey = idStr.toLowerCase();
+  if (listingAllImagesCache.has(cacheKey)) {
+    return listingAllImagesCache.get(cacheKey)!;
+  }
+
   try {
-    const { data: files, error } = await supabase.storage.from(LISTING_IMAGES_BUCKET).list(idStr);
-    if (!error && files && files.length > 0) {
-      const validFiles = files.filter((f) => !f.name.startsWith('.'));
-      if (validFiles.length > 0) {
-        const imageUrls = validFiles.map((f) => {
-          const { data } = supabase.storage.from(LISTING_IMAGES_BUCKET).getPublicUrl(`${idStr}/${f.name}`);
-          return data.publicUrl;
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    const addUrl = (url?: string | null) => {
+      if (url && !seen.has(url)) {
+        seen.add(url);
+        urls.push(url);
+      }
+    };
+
+    const rootEntries = await getRootListingBucketEntries();
+    const idLower = idStr.toLowerCase();
+
+    // 1. Check for matching folder in bucket root (exact or case-insensitive)
+    const matchingFolder = rootEntries.find(
+      (entry) => !entry.id && entry.name.trim().toLowerCase() === idLower
+    );
+    const folderPathToQuery = matchingFolder ? matchingFolder.name : idStr;
+
+    if (matchingFolder || rootEntries.length === 0) {
+      const { data: folderFiles, error: folderError } = await supabase.storage
+        .from(LISTING_IMAGES_BUCKET)
+        .list(folderPathToQuery, {
+          sortBy: { column: 'name', order: 'asc' },
         });
-        if (imageUrls.length > 0) {
-          listingThumbnailCache.set(idStr, imageUrls[0]);
-          return imageUrls;
+      if (!folderError && folderFiles && folderFiles.length > 0) {
+        const validFiles = sortStorageFilesByName(
+          folderFiles.filter((f) => f.name && !f.name.startsWith('.'))
+        );
+        for (const f of validFiles) {
+          const { data } = supabase.storage
+            .from(LISTING_IMAGES_BUCKET)
+            .getPublicUrl(`${folderPathToQuery}/${f.name}`);
+          addUrl(data?.publicUrl);
         }
       }
+    }
+
+    // 2. Check for direct file(s) at bucket root matching listing.id (with or without file extension)
+    const matchingRootFiles = sortStorageFilesByName(
+      rootEntries.filter(
+        (entry) => Boolean(entry.id) && !entry.name.startsWith('.') && matchesListingIdName(entry.name, idStr)
+      )
+    );
+    for (const rootFile of matchingRootFiles) {
+      const { data } = supabase.storage
+        .from(LISTING_IMAGES_BUCKET)
+        .getPublicUrl(rootFile.name);
+      addUrl(data?.publicUrl);
+    }
+
+    // 3. Fallback: if rootEntries didn't match (e.g. >1000 entries), try listing folder directly
+    if (urls.length === 0 && !matchingFolder && rootEntries.length > 0) {
+      const { data: fallbackFiles, error: fallbackError } = await supabase.storage
+        .from(LISTING_IMAGES_BUCKET)
+        .list(idStr, {
+          sortBy: { column: 'name', order: 'asc' },
+        });
+      if (!fallbackError && fallbackFiles && fallbackFiles.length > 0) {
+        const validFiles = sortStorageFilesByName(
+          fallbackFiles.filter((f) => f.name && !f.name.startsWith('.'))
+        );
+        for (const f of validFiles) {
+          const { data } = supabase.storage
+            .from(LISTING_IMAGES_BUCKET)
+            .getPublicUrl(`${idStr}/${f.name}`);
+          addUrl(data?.publicUrl);
+        }
+      }
+    }
+
+    if (urls.length > 0) {
+      listingAllImagesCache.set(cacheKey, urls);
+      listingThumbnailCache.set(cacheKey, urls[0]);
+      return urls;
     }
   } catch (err) {
     console.warn(`Error fetching all images from ${LISTING_IMAGES_BUCKET}/${idStr}:`, err);
   }
 
   return [BLANK_WHITE_IMAGE];
+}
+
+/**
+ * Fetch home page thumbnail from Supabase Storage bucket 'listing-images'.
+ * Supports both folder listing-images/{listing.id}/* and direct file listing-images/{listing.id}.
+ * Retrieves first naturally sorted image's public URL (e.g. image 1); falls back to BLANK_WHITE_IMAGE if no images or error.
+ */
+export async function getListingThumbnailFromStorage(listingId: string | number): Promise<string> {
+  if (!listingId) return BLANK_WHITE_IMAGE;
+  const idStr = listingId.toString().trim();
+  if (!idStr) return BLANK_WHITE_IMAGE;
+
+  const cacheKey = idStr.toLowerCase();
+  if (listingThumbnailCache.has(cacheKey)) {
+    return listingThumbnailCache.get(cacheKey)!;
+  }
+
+  const allUrls = await getListingAllImagesFromStorage(idStr);
+  return allUrls[0] || BLANK_WHITE_IMAGE;
 }
 
 export const ORDER_IMAGES_BUCKET = 'order-images';
@@ -479,23 +595,46 @@ export const ORDER_IMAGES_BUCKET = 'order-images';
  */
 export async function snapshotListingImageToOrderBucket(
   listingId: string | number,
-  targetFilename: string
+  targetFilename: string,
+  fallbackImageUrl?: string | null
 ): Promise<string | null> {
-  if (!listingId || !targetFilename) return null;
-  const idStr = listingId.toString().trim();
-  if (!idStr) return null;
+  if (!targetFilename) return fallbackImageUrl || null;
+  const idStr = listingId ? listingId.toString().trim() : '';
+  const cleanFallback =
+    typeof fallbackImageUrl === 'string' &&
+    fallbackImageUrl.trim().length > 0 &&
+    fallbackImageUrl !== BLANK_WHITE_IMAGE
+      ? fallbackImageUrl.trim()
+      : null;
+
+  // Already stored in the durable order-images bucket
+  if (cleanFallback && cleanFallback.includes(`/${ORDER_IMAGES_BUCKET}/`)) {
+    return cleanFallback;
+  }
 
   try {
-    const { data: files } = await supabase.storage.from(LISTING_IMAGES_BUCKET).list(idStr);
     let sourceUrl: string | null = null;
-    if (files && files.length > 0) {
-      const validFiles = files.filter((f) => f.name && !f.name.startsWith('.'));
-      if (validFiles.length > 0) {
-        sourceUrl = supabase.storage.from(LISTING_IMAGES_BUCKET).getPublicUrl(`${idStr}/${validFiles[0].name}`).data.publicUrl;
+    if (idStr) {
+      const { data: files } = await supabase.storage.from(LISTING_IMAGES_BUCKET).list(idStr, {
+        sortBy: { column: 'name', order: 'asc' },
+      });
+      if (files && files.length > 0) {
+        const validFiles = sortStorageFilesByName(
+          files.filter((f) => f.name && !f.name.startsWith('.'))
+        );
+        if (validFiles.length > 0) {
+          sourceUrl = supabase.storage
+            .from(LISTING_IMAGES_BUCKET)
+            .getPublicUrl(`${idStr}/${validFiles[0].name}`).data.publicUrl;
+        }
+      }
+      if (!sourceUrl) {
+        sourceUrl = await getListingThumbnailFromStorage(idStr);
       }
     }
-    if (!sourceUrl) {
-      sourceUrl = await getListingThumbnailFromStorage(idStr);
+
+    if (!sourceUrl || sourceUrl === BLANK_WHITE_IMAGE) {
+      sourceUrl = cleanFallback;
     }
     if (!sourceUrl || sourceUrl === BLANK_WHITE_IMAGE) {
       return null;
@@ -505,7 +644,8 @@ export async function snapshotListingImageToOrderBucket(
     if (!res.ok) return sourceUrl;
     const blob = await res.blob();
 
-    const filePath = `${targetFilename}.jpg`;
+    const safeTarget = targetFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const filePath = `${safeTarget}.jpg`;
     const { error: uploadError } = await supabase.storage
       .from(ORDER_IMAGES_BUCKET)
       .upload(filePath, blob, { upsert: true, contentType: blob.type || 'image/jpeg' });
@@ -519,6 +659,6 @@ export async function snapshotListingImageToOrderBucket(
     return publicData?.publicUrl || sourceUrl;
   } catch (err) {
     console.warn('snapshotListingImageToOrderBucket error:', err);
-    return null;
+    return cleanFallback;
   }
 }

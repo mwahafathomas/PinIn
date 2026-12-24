@@ -19,10 +19,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Preserve Firebase configuration
-        run: cp android/app/google-services.json "$RUNNER_TEMP/google-services.json"
-      - name: Clean old android
-        run: rm -rf android
       - name: Install dependencies
         run: npm install --legacy-peer-deps
       - name: Build web
@@ -30,21 +26,22 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
-      - name: Add Android platform fresh
-        run: npx cap add android
-      - name: Configure Firebase Cloud Messaging
+      - name: Sync Capacitor Android
         run: |
-          cp "$RUNNER_TEMP/google-services.json" android/app/google-services.json
           npx cap sync android
+      - name: Verify Firebase Cloud Messaging configuration
+        run: |
           test -s android/app/google-services.json
-          grep -q "google-services" android/app/build.gradle
+          grep -q "com.google.gms.google-services" android/app/build.gradle
+          grep -q "PinInFirebaseMessagingService" android/app/src/main/AndroidManifest.xml
+          grep -q "com.google.firebase.MESSAGING_EVENT" android/app/src/main/AndroidManifest.xml
       - name: Verify app icon and splash assets
         run: |
           test -s resources/icon.png
           test -s resources/splash.png
       - name: Generate icons and splash
         run: |
-          npm install @capacitor/assets --save-dev --legacy-peer-deps
+          npm install @capacitor/assets --no-save --legacy-peer-deps
           npx capacitor-assets generate --android --assetPath resources --iconBackgroundColor "#ffffff" --splashBackgroundColor "#ffffff"
       - name: Build APK
         run: |

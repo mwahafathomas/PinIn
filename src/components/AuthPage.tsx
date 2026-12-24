@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   ChevronLeft,
+  ChevronDown,
   Mail,
   Lock,
   Eye,
@@ -17,7 +18,11 @@ import {
 } from 'lucide-react';
 import { UserAccount } from '../types/furniture';
 import { supabase } from '../supabaseClient';
-import { upsertUserProfile } from '../services/profilesService';
+import {
+  upsertUserProfile,
+  ensureUserProfileExists,
+  fetchUserProfile,
+} from '../services/profilesService';
 import { DEFAULT_AVATAR_IMAGE } from '../data/defaultAvatar';
 import { ForgotPasswordEmail } from './ForgotPasswordEmail';
 import { VerifyResetCode } from './VerifyResetCode';
@@ -28,6 +33,7 @@ interface AuthPageProps {
   onBack: () => void;
   onSuccess: (user: UserAccount) => void;
   initialMode?: 'signin' | 'register';
+  onForgotPassword?: () => void;
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
@@ -35,12 +41,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onBack,
   onSuccess,
   initialMode = 'signin',
+  onForgotPassword,
 }) => {
   const [mode, setMode] = useState<'signin' | 'register'>(initialMode);
 
   // Form states
   const [firstName, setFirstName] = useState('');
   const [surname, setSurname] = useState('');
+  const [gender, setGender] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -80,7 +88,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   if (authSubView === 'forgot-email') {
     return (
       <ForgotPasswordEmail
-        onBack={() => setAuthSubView('default')}
+        onBack={() => {
+          setMode('signin');
+          setAuthSubView('default');
+        }}
         onNavigateToVerify={(targetEmail) => {
           setResetEmail(targetEmail);
           setAuthSubView('verify-code');
@@ -143,7 +154,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   // Helper after successful auth session (NO green "Account verified" banner as requested)
   const handleSuccessfulSession = async (
     authUser: { id: string; email?: string; user_metadata?: Record<string, any> },
-    token?: string
+    token?: string,
+    isNewRegistration: boolean = false
   ) => {
     const userMeta = authUser.user_metadata || {};
     const displayName =
@@ -153,11 +165,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         ? `${userMeta.first_name} ${userMeta.surname || ''}`.trim()
         : authUser.email?.split('@')[0] || 'Member');
 
+    const selectedGender = gender.trim() || userMeta.gender || '';
+
     const loggedUser: UserAccount = {
       id: authUser.id,
       name: displayName,
       surname: surname.trim() || userMeta.surname || '',
       bio: userMeta.bio || 'PinIn furniture marketplace member',
+      gender: selectedGender,
       email: authUser.email || email.trim(),
       avatar: userMeta.avatar_url || DEFAULT_AVATAR_IMAGE,
       phone: userMeta.phone || '',
@@ -168,8 +183,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       isLoggedIn: true,
     };
 
-    // Save/upsert profile directly to Supabase 'profiles' table
-    upsertUserProfile({
+    // Save/ensure profile row in Supabase 'profiles' table before navigating away
+    const profilePayload = {
       id: loggedUser.id,
       name: firstName.trim() || userMeta.first_name || displayName,
       surname: surname.trim() || userMeta.surname || '',
@@ -178,7 +193,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       phone: loggedUser.phone,
       location: loggedUser.location,
       bio: loggedUser.bio,
-    });
+      ...(selectedGender ? { gender: selectedGender } : {}),
+    };
+
+    if (isNewRegistration) {
+      await upsertUserProfile(profilePayload);
+    } else {
+      await ensureUserProfileExists(profilePayload);
+      const dbProfile = await fetchUserProfile(loggedUser.id);
+      if (dbProfile) {
+        if (dbProfile.gender) loggedUser.gender = dbProfile.gender;
+        if (dbProfile.name) loggedUser.name = dbProfile.name;
+        if (dbProfile.surname) loggedUser.surname = dbProfile.surname;
+        if (dbProfile.avatar) loggedUser.avatar = dbProfile.avatar;
+        if (dbProfile.phone) loggedUser.phone = dbProfile.phone;
+        if (dbProfile.location) loggedUser.location = dbProfile.location;
+        if (dbProfile.bio) loggedUser.bio = dbProfile.bio;
+      }
+    }
 
     let userToken = token;
     if (!userToken) {
@@ -239,17 +271,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         }
 
         if (retryResult.data?.session && retryResult.data?.user) {
-          handleSuccessfulSession(retryResult.data.user);
+          await handleSuccessfulSession(retryResult.data.user, retryResult.data.session.access_token, true);
           return;
         }
       }
 
       if (data?.session && data?.user) {
-        handleSuccessfulSession(data.user);
+        await handleSuccessfulSession(data.user, data.session.access_token, true);
       } else {
         const { data: sessionData } = await supabase.auth.getSession();
         if (sessionData?.session?.user) {
-          handleSuccessfulSession(sessionData.session.user);
+          await handleSuccessfulSession(sessionData.session.user, sessionData.session.access_token, true);
         } else {
           setSuccessMsg('Email verified successfully! You can now sign in.');
           setIsVerifyingOtp(false);
@@ -306,6 +338,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         setErrorMsg('Please enter your name and surname.');
         return;
       }
+      if (!gender.trim()) {
+        setErrorMsg('Please select your gender.');
+        return;
+      }
       if (password.length < 6) {
         setErrorMsg('Password must be at least 6 characters.');
         return;
@@ -331,6 +367,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               first_name: firstName.trim(),
               surname: surname.trim(),
               full_name: `${firstName.trim()} ${surname.trim()}`.trim(),
+              gender: gender.trim(),
             },
           },
         });
@@ -339,6 +376,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           setErrorMsg(error.message || 'Registration failed. Please try again.');
           setIsLoading(false);
           return;
+        }
+
+        // Create profile row in Supabase 'profiles' immediately when user ID is returned
+        if (data?.user?.id && !data.session) {
+          await upsertUserProfile({
+            id: data.user.id,
+            name: firstName.trim(),
+            surname: surname.trim(),
+            email: data.user.email || email.trim(),
+            avatar: DEFAULT_AVATAR_IMAGE,
+            phone: '',
+            location: 'Sandton (Gauteng)',
+            province: 'Gauteng',
+            gender: gender.trim(),
+          });
         }
 
         // If email confirmation is required and no session yet -> switch to code verification UI
@@ -351,7 +403,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         // If session exists immediately
         if (data?.session && data?.user) {
-          handleSuccessfulSession(data.user);
+          await handleSuccessfulSession(data.user, data.session.access_token, true);
         }
       } catch (err: unknown) {
         const message =
@@ -384,7 +436,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         }
 
         if (data?.session && data?.user) {
-          handleSuccessfulSession(data.user);
+          await handleSuccessfulSession(data.user, data.session.access_token, false);
         } else {
           setErrorMsg('No active session found. Please verify your email and try logging in again.');
         }
@@ -473,7 +525,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         : 'text-gray-700 hover:text-gray-900 hover:bg-white/60'
                     }`}
                   >
-                    Register
+                    Sign Up
                   </button>
                 </div>
 
@@ -487,7 +539,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     )}
                   </div>
                   <span className="text-xs sm:text-sm font-extrabold text-[#2D8EDE] tracking-wide uppercase">
-                    {mode === 'signin' ? 'Sign In' : 'Register'}
+                    {mode === 'signin' ? 'Sign In' : 'Sign Up'}
                   </span>
                 </div>
               </>
@@ -601,33 +653,61 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           /* Regular Sign In / Register Form */
           <form onSubmit={handleSubmit} className="px-4 py-6 space-y-4 flex-1 flex flex-col justify-between">
             <div className="space-y-3.5">
-              {/* Name & Surname on register page */}
+              {/* Name, Surname & Select Gender on register page */}
               {mode === 'register' && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="relative">
-                    <input
-                      type="text"
-                      required
-                      value={firstName}
-                      onChange={(e) => setFirstName(e.target.value)}
-                      placeholder="enter name"
-                      aria-label="Enter name"
-                      className="w-full bg-white text-gray-900 placeholder:text-gray-400 text-xs sm:text-sm font-medium px-3.5 py-3 rounded-xl border border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#2D8EDE] focus:border-transparent transition-all"
-                    />
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        value={firstName}
+                        onChange={(e) => setFirstName(e.target.value)}
+                        placeholder="enter name"
+                        aria-label="Enter name"
+                        className="w-full bg-white text-gray-900 placeholder:text-gray-400 text-xs sm:text-sm font-medium px-3.5 py-3 rounded-xl border border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#2D8EDE] focus:border-transparent transition-all"
+                      />
+                    </div>
+
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        value={surname}
+                        onChange={(e) => setSurname(e.target.value)}
+                        placeholder="enter surname"
+                        aria-label="Enter surname"
+                        className="w-full bg-white text-gray-900 placeholder:text-gray-400 text-xs sm:text-sm font-medium px-3.5 py-3 rounded-xl border border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#2D8EDE] focus:border-transparent transition-all"
+                      />
+                    </div>
                   </div>
 
-                  <div className="relative">
-                    <input
-                      type="text"
+                  {/* Select Gender dropdown */}
+                  <div className="relative flex items-center">
+                    <select
                       required
-                      value={surname}
-                      onChange={(e) => setSurname(e.target.value)}
-                      placeholder="enter surname"
-                      aria-label="Enter surname"
-                      className="w-full bg-white text-gray-900 placeholder:text-gray-400 text-xs sm:text-sm font-medium px-3.5 py-3 rounded-xl border border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#2D8EDE] focus:border-transparent transition-all"
-                    />
+                      value={gender}
+                      onChange={(e) => setGender(e.target.value)}
+                      aria-label="Select gender"
+                      className={`w-full bg-white text-xs sm:text-sm font-medium pl-3.5 pr-10 py-3 rounded-xl border border-gray-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#2D8EDE] focus:border-transparent transition-all appearance-none cursor-pointer ${
+                        gender ? 'text-gray-900' : 'text-gray-400'
+                      }`}
+                    >
+                      <option value="" disabled>
+                        select gender
+                      </option>
+                      <option value="Male" className="text-gray-900">
+                        Male
+                      </option>
+                      <option value="Female" className="text-gray-900">
+                        Female
+                      </option>
+                    </select>
+                    <div className="absolute right-3.5 pointer-events-none text-[#2D8EDE]">
+                      <ChevronDown className="w-5 h-5" />
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               {/* Email */}
@@ -675,7 +755,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     onClick={() => {
                       setErrorMsg('');
                       setSuccessMsg('');
-                      setAuthSubView('forgot-email');
+                      if (onForgotPassword) {
+                        onForgotPassword();
+                      } else {
+                        setAuthSubView('forgot-email');
+                      }
                     }}
                     className="text-xs font-semibold text-[#2D8EDE] hover:underline cursor-pointer"
                   >
@@ -729,7 +813,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 {isLoading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{mode === 'signin' ? 'Signing In...' : 'Registering...'}</span>
+                    <span>{mode === 'signin' ? 'Signing In...' : 'Signing Up...'}</span>
                   </>
                 ) : mode === 'signin' ? (
                   <>
@@ -739,7 +823,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 ) : (
                   <>
                     <UserPlus className="w-4 h-4" />
-                    <span>Register</span>
+                    <span>Sign Up</span>
                   </>
                 )}
               </button>
@@ -757,13 +841,25 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   className="text-[11px] sm:text-xs text-gray-500 leading-tight select-none cursor-pointer"
                 >
                   By continuing you agree with PinIn{' '}
-                  <span className="text-[#2D8EDE] font-semibold hover:underline">
+                  <a
+                    href="https://www.pinin.co.za/terms-conditions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-[#2D8EDE] font-semibold hover:underline cursor-pointer"
+                  >
                     Terms &amp; Conditions
-                  </span>{' '}
+                  </a>{' '}
                   and{' '}
-                  <span className="text-[#2D8EDE] font-semibold hover:underline">
+                  <a
+                    href="https://www.pinin.co.za/privacy-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-[#2D8EDE] font-semibold hover:underline cursor-pointer"
+                  >
                     Privacy Policies
-                  </span>
+                  </a>
                   .
                 </label>
               </div>

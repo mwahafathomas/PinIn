@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ChevronLeft, ChevronDown, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { UserAccount } from '../types/furniture';
 import { fetchUserRefunds, withdrawUserRefunds } from '../services/profilesService';
@@ -8,6 +9,7 @@ import {
   RefundRecord,
 } from '../services/returnsAndRefundsService';
 import { registerBackHandler } from '../utils/backNavigation';
+import { supabase } from '../supabaseClient';
 
 interface CreditsPageProps {
   isOpen: boolean;
@@ -49,16 +51,24 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
   }, []);
 
   const loadHistory = () => {
+    if (!user?.isLoggedIn || !user?.email) {
+      setHistoryList([]);
+      setIsLoadingHistory(false);
+      return;
+    }
     setIsLoadingHistory(true);
-    fetchRefundsHistory(user?.email)
+    fetchRefundsHistory(user.email)
       .then((data) => setHistoryList(data))
       .catch((err) => console.warn('Failed to load refunds history:', err))
       .finally(() => setIsLoadingHistory(false));
   };
 
-  // Fetch latest balance and history from Supabase when opened
+  // Reset and fetch latest balance and history from Supabase when opened or user changes
   useEffect(() => {
-    if (isOpen) {
+    setWalletBalance(user?.isLoggedIn && typeof user?.refunds === 'number' ? user.refunds : 0);
+    setHistoryList([]);
+
+    if (isOpen && user?.isLoggedIn) {
       if (user?.id) {
         setIsLoading(true);
         fetchUserRefunds(user.id)
@@ -74,7 +84,7 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
       }
       loadHistory();
     }
-  }, [isOpen, user?.id, user?.email]);
+  }, [isOpen, user?.isLoggedIn, user?.id, user?.email]);
 
   const handleHardwareBackRef = useRef<() => boolean>(() => false);
   handleHardwareBackRef.current = () => {
@@ -129,6 +139,19 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
           .catch((err) => {
             console.warn('Notice recording to refunds table:', err);
           });
+
+        try {
+          await supabase.functions.invoke('send-order-email', {
+            body: {
+              type: 'withdrawal',
+              amount: withdrawnAmount,
+              email: user.email,
+              name: user.username || user.name
+            }
+          });
+        } catch (emailErr) {
+          console.error(emailErr);
+        }
 
         setWithdrawStatus({
           type: 'success',
@@ -314,8 +337,15 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
       </main>
 
       {/* Full New Page for Withdraw to bank */}
-      {isWithdrawPageOpen && (
-        <div className="fixed inset-0 z-70 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none animate-in slide-in-from-right duration-200">
+      <AnimatePresence>
+        {isWithdrawPageOpen && (
+          <motion.div
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-70 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none"
+          >
           {/* Header with go back (<) in blue at top left and app name in middle */}
           <header className="shrink-0 z-30 w-full bg-white border-b border-gray-200">
             <div className="w-full max-w-md md:max-w-2xl mx-auto px-4 md:px-6 h-14 flex items-center justify-between relative">
@@ -403,10 +433,34 @@ export const CreditsPage: React.FC<CreditsPageProps> = ({
                   </button>
                 </div>
               )}
+
+              <div className="pt-2 text-center">
+                <p className="text-xs font-semibold text-[#2D8EDE]">
+                  Learn more about our{' '}
+                  <a
+                    href="https://www.pinin.co.za/terms-conditions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#2D8EDE] hover:underline cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </a>{' '}
+                  and{' '}
+                  <a
+                    href="https://www.pinin.co.za/privacy-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#2D8EDE] hover:underline cursor-pointer"
+                  >
+                    privacy policy
+                  </a>
+                </p>
+              </div>
             </div>
           </main>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

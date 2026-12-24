@@ -42,8 +42,15 @@ import { DesktopFooter } from './components/DesktopFooter';
 import { PaymentSuccessPage } from './components/PaymentSuccessPage';
 import { InternetBanner } from './components/InternetBanner';
 import { OfflineScreen } from './components/OfflineScreen';
+import { NotificationPermissionBanner } from './components/NotificationPermissionBanner';
 import { Network } from '@capacitor/network';
-import { getCartCount, subscribeToCart } from './services/cartService';
+import {
+  getCartCount,
+  subscribeToCart,
+  notifyCartChanged,
+  mergeGuestCartIntoUserCart,
+} from './services/cartService';
+import { syncStoredUserData, clearLegacyUnscopedUserStorage } from './utils/userStorage';
 import {
   initGoogleAnalytics,
   trackPageView,
@@ -82,6 +89,7 @@ import {
   fetchUserSavedListingIds,
   fetchUserSavedItems,
   getLocalSavedItemIds,
+  getLocalSavedListingMeta,
   saveListingForUser,
   removeSavedListingForUser,
 } from './services/savedListingsService';
@@ -101,6 +109,7 @@ import {
   fetchUserProfile,
   getLocalUserProfile,
   upsertUserProfile,
+  ensureUserProfileExists,
   fetchAllRegisteredUsers,
   recordKnownUser,
   AppUserOption,
@@ -198,15 +207,21 @@ function matchFurnitureWithCategories(item: FurnitureItem, categories?: string[]
     // Direct category ID or name match
     if (catLower === raw || catLower.includes(raw) || raw.includes(catLower)) return true;
 
-    // Clothing category mapping semantics
-    if (raw.includes('tee') || raw.includes('shirt')) {
+    // Clothing category mapping semantics (standalone categories)
+    if (raw.includes('tee')) {
       if (
         titleLower.includes('tee') ||
-        titleLower.includes('shirt') ||
-        titleLower.includes('top') ||
+        titleLower.includes('t-shirt') ||
+        titleLower.includes('tshirt') ||
         catLower.includes('tee') ||
+        descLower.includes('tee')
+      )
+        return true;
+    }
+    if (raw.includes('shirt') && !raw.includes('t-shirt') && !raw.includes('tshirt')) {
+      if (
+        titleLower.includes('shirt') ||
         catLower.includes('shirt') ||
-        descLower.includes('tee') ||
         descLower.includes('shirt')
       )
         return true;
@@ -231,16 +246,29 @@ function matchFurnitureWithCategories(item: FurnitureItem, categories?: string[]
       )
         return true;
     }
-    if (raw.includes('jacket') || raw.includes('hoodie')) {
+    if (raw.includes('jacket')) {
       if (
         titleLower.includes('jacket') ||
-        titleLower.includes('hoodie') ||
         titleLower.includes('coat') ||
-        titleLower.includes('sweater') ||
         catLower.includes('jacket') ||
+        descLower.includes('jacket')
+      )
+        return true;
+    }
+    if (raw.includes('hoodie')) {
+      if (
+        titleLower.includes('hoodie') ||
         catLower.includes('hoodie') ||
-        descLower.includes('jacket') ||
         descLower.includes('hoodie')
+      )
+        return true;
+    }
+    if (raw.includes('sweater')) {
+      if (
+        titleLower.includes('sweater') ||
+        titleLower.includes('jumper') ||
+        catLower.includes('sweater') ||
+        descLower.includes('sweater')
       )
         return true;
     }
@@ -290,16 +318,7 @@ function matchFurnitureWithCategories(item: FurnitureItem, categories?: string[]
         return true;
     }
     if (raw.includes('just dropped') || raw.includes('new arrival')) {
-      const trendingLower = (item.trendingTag || '').toLowerCase();
-      if (
-        catLower.includes('just dropped') ||
-        catLower.includes('new arrival') ||
-        trendingLower.includes('just dropped') ||
-        trendingLower.includes('new') ||
-        titleLower.includes('just dropped') ||
-        descLower.includes('just dropped')
-      )
-        return true;
+      return Boolean(item.justDropped);
     }
     if (raw.includes('couch') || raw.includes('sofa')) {
       if (
@@ -430,6 +449,7 @@ interface ListingDetailViewProps {
   onOpenSearch: () => void;
   onOpenCart?: () => void;
   onOpenAuth: (mode?: 'signin' | 'signup') => void;
+  onSelectItem?: (item: FurnitureItem) => void;
   onClose: () => void;
   onSendMessageToSeller?: any;
   onOpenMessages?: any;
@@ -449,6 +469,7 @@ const ListingDetailView: React.FC<ListingDetailViewProps> = ({
   onOpenSearch,
   onOpenCart,
   onOpenAuth,
+  onSelectItem,
   onClose,
 }) => {
   const { id } = useParams<{ id: string }>();
@@ -456,6 +477,7 @@ const ListingDetailView: React.FC<ListingDetailViewProps> = ({
 
   useEffect(() => {
     let isMounted = true;
+    setFetchedItem(null);
     if (id) {
       fetchListingById(id).then((mapped) => {
         if (isMounted && mapped) {
@@ -471,7 +493,8 @@ const ListingDetailView: React.FC<ListingDetailViewProps> = ({
   const fromSelected = selectedItem?.id === id ? selectedItem : null;
   const fromList = furnitureList.find((i) => i.id === id);
   const fromOwn = userOwnListings.find((i) => i.id === id);
-  const baseItem = fromList || fromOwn || fetchedItem || fromSelected || null;
+  const validFetched = fetchedItem?.id === id ? fetchedItem : null;
+  const baseItem = fromList || fromOwn || validFetched || fromSelected || null;
   const item = baseItem
     ? {
         ...baseItem,
@@ -482,8 +505,30 @@ const ListingDetailView: React.FC<ListingDetailViewProps> = ({
             : fromSelected?.additionalImages,
         seller: baseItem.seller || fromSelected?.seller,
         description: baseItem.description || fromSelected?.description || '',
+        itemsYouMightLike:
+          validFetched?.itemsYouMightLike && validFetched.itemsYouMightLike.length > 0
+            ? validFetched.itemsYouMightLike
+            : baseItem.itemsYouMightLike && baseItem.itemsYouMightLike.length > 0
+            ? baseItem.itemsYouMightLike
+            : fromSelected?.itemsYouMightLike,
+        sizeAvailability:
+          validFetched?.sizeAvailability ||
+          baseItem.sizeAvailability ||
+          fromSelected?.sizeAvailability,
+        deliveryAndReturns:
+          validFetched?.deliveryAndReturns !== undefined && validFetched.deliveryAndReturns !== ''
+            ? validFetched.deliveryAndReturns
+            : baseItem.deliveryAndReturns || fromSelected?.deliveryAndReturns || '',
+        aboutThisBrand:
+          validFetched?.aboutThisBrand !== undefined && validFetched.aboutThisBrand !== ''
+            ? validFetched.aboutThisBrand
+            : baseItem.aboutThisBrand || fromSelected?.aboutThisBrand || '',
+        isAccessory:
+          validFetched !== null
+            ? validFetched.isAccessory
+            : baseItem.isAccessory ?? fromSelected?.isAccessory ?? false,
       }
-    : fetchedItem || fromSelected || fromList || fromOwn || null;
+    : validFetched || fromSelected || fromList || fromOwn || null;
 
   return (
     <ListingDetailPage
@@ -498,6 +543,9 @@ const ListingDetailView: React.FC<ListingDetailViewProps> = ({
       onOpenCart={onOpenCart}
       user={user}
       onOpenAuth={onOpenAuth}
+      allListings={furnitureList}
+      savedItemIds={savedItemIds}
+      onSelectItem={onSelectItem}
     />
   );
 };
@@ -514,6 +562,11 @@ interface SearchPageViewProps {
   onSelectItem: (item: FurnitureItem) => void;
   onToggleSave: (itemId: string, e?: React.MouseEvent) => void;
   onViewAllResults: () => void;
+  onSelectSearchOption?: (
+    term: string,
+    gender?: 'men' | 'ladies',
+    isCategory?: boolean
+  ) => void;
   onSelectUserForChat: (user: { id: string; name: string; avatar: string; location?: string }) => void;
   onSellItemWithTitle?: (title: string) => void;
   onRequireAuth?: () => void;
@@ -531,6 +584,7 @@ const SearchPageView: React.FC<SearchPageViewProps> = ({
   onSelectItem,
   onToggleSave,
   onViewAllResults,
+  onSelectSearchOption,
   onSelectUserForChat,
   onSellItemWithTitle,
   onRequireAuth,
@@ -551,6 +605,7 @@ const SearchPageView: React.FC<SearchPageViewProps> = ({
       onSelectItem={onSelectItem}
       onToggleSave={onToggleSave}
       onViewAllResults={onViewAllResults}
+      onSelectSearchOption={onSelectSearchOption}
       conversations={conversations}
       allUsers={allUsers}
       onSelectUserForChat={onSelectUserForChat}
@@ -643,6 +698,18 @@ export default function App() {
         if (currentPath !== '/account' || new URLSearchParams(window.location.search).get('modal') !== 'settings') {
           setDirection(-1);
           navigate('/account?modal=settings', { replace: true });
+          return;
+        }
+      } else if (prevPath === '/forgot-password' || prevPath === '/new-password') {
+        if (currentPath !== '/login') {
+          setDirection(-1);
+          navigate('/login', { replace: true });
+          return;
+        }
+      } else if (prevPath === '/verify-reset-code') {
+        if (currentPath !== '/forgot-password') {
+          setDirection(-1);
+          navigate('/forgot-password', { replace: true });
           return;
         }
       } else if (HOME_BACK_ROUTES.has(prevPath)) {
@@ -831,6 +898,8 @@ export default function App() {
   // Toast State
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
+  const authReturnPathRef = useRef<string | null>(null);
+  const isExplicitLocalLogoutRef = useRef<boolean>(false);
 
   // Cart State (live updated)
   const [cartCount, setCartCount] = useState<number>(() => getCartCount());
@@ -1054,6 +1123,18 @@ export default function App() {
         return;
       }
 
+      // 7b. Forgot password flow returns directly to Sign In (or previous reset step)
+      if (currentPath === '/forgot-password' || currentPath === '/new-password') {
+        setDirection(-1);
+        navigate('/login', { replace: true });
+        return;
+      }
+      if (currentPath === '/verify-reset-code') {
+        setDirection(-1);
+        navigate('/forgot-password', { replace: true });
+        return;
+      }
+
       // 8. Pages that MUST ALWAYS return directly to Home page (clearing search & filters)
       if (HOME_BACK_ROUTES.has(currentPath)) {
         if (currentPath === '/results' && searchParams.get('from') === 'categories') {
@@ -1135,9 +1216,9 @@ export default function App() {
       '/legal': 'Legal - PinIn',
       '/privacy': 'Privacy Policy - PinIn',
       '/contact': 'Contact Us - PinIn',
-      '/auth': 'Sign In / Register - PinIn',
+      '/auth': 'Sign In / Sign Up - PinIn',
       '/login': 'Sign In - PinIn',
-      '/register': 'Register - PinIn',
+      '/register': 'Sign Up - PinIn',
       '/payment-success': 'Payment Successful - PinIn',
     };
     let title = pageTitles[location.pathname];
@@ -1301,16 +1382,14 @@ export default function App() {
         const deletedIds = getDeletedListingIds();
         const cachedUserListings = getLocalUserListings(session.user.id).filter((l) => !deletedIds.has(l.id));
 
-        if (cachedUserListings.length > 0) {
-          setUserOwnListings(cachedUserListings);
-        }
+        setUserOwnListings(cachedUserListings);
 
-        // Hydrate from instant cache first
-        setUser({
+        const hydratedUser = {
           id: session.user.id,
           name: cachedProfile?.name || displayName,
           surname: cachedProfile?.surname || userMeta.surname || '',
           bio: cachedProfile?.bio || userMeta.bio || '',
+          gender: cachedProfile?.gender || userMeta.gender || '',
           email: cachedProfile?.email || session.user.email || '',
           avatar:
             cachedProfile?.avatar ||
@@ -1322,7 +1401,12 @@ export default function App() {
           listedItemsCount: cachedUserListings.length,
           joinedDate: 'Member',
           isLoggedIn: true,
-        });
+        };
+
+        // Keep localStorage user_data strictly synced with active session user
+        syncStoredUserData(hydratedUser);
+        setUser(hydratedUser);
+        notifyCartChanged();
 
         recordKnownUser({
           id: session.user.id,
@@ -1342,21 +1426,37 @@ export default function App() {
         setNotifications(storedNotifs);
         syncRemoteNotifications(session.user.id);
 
-        // Fetch fresh profile in background
-        fetchUserProfile(session.user.id).then((dbProfile) => {
-          if (dbProfile) {
-            setUser((prev) => ({
-              ...prev,
-              name: dbProfile.name || prev.name,
-              surname: dbProfile.surname !== undefined ? dbProfile.surname : prev.surname,
-              bio: dbProfile.bio !== undefined ? dbProfile.bio : prev.bio,
-              email: dbProfile.email || prev.email,
-              avatar: dbProfile.avatar || prev.avatar,
-              phone: dbProfile.phone || prev.phone,
-              location: dbProfile.location || prev.location,
-            }));
-          }
-        });
+        // Ensure user has a row in Supabase 'profiles' table, then fetch fresh profile
+        ensureUserProfileExists({
+          id: session.user.id,
+          name: cachedProfile?.name || userMeta.first_name || displayName,
+          surname: cachedProfile?.surname || userMeta.surname || '',
+          email: cachedProfile?.email || session.user.email || '',
+          avatar: cachedProfile?.avatar || userMeta.avatar_url || DEFAULT_AVATAR_IMAGE,
+          phone: cachedProfile?.phone || userMeta.phone || '',
+          location: cachedProfile?.location || userMeta.location || 'Gauteng',
+          gender: cachedProfile?.gender || userMeta.gender || '',
+        }).then(() =>
+          fetchUserProfile(session.user.id).then((dbProfile) => {
+            if (dbProfile) {
+              setUser((prev) => {
+                const updated: UserAccount = {
+                  ...prev,
+                  name: dbProfile.name || prev.name,
+                  surname: dbProfile.surname !== undefined ? dbProfile.surname : prev.surname,
+                  bio: dbProfile.bio !== undefined ? dbProfile.bio : prev.bio,
+                  gender: dbProfile.gender !== undefined ? dbProfile.gender : prev.gender,
+                  email: dbProfile.email || prev.email,
+                  avatar: dbProfile.avatar || prev.avatar,
+                  phone: dbProfile.phone || prev.phone,
+                  location: dbProfile.location || prev.location,
+                };
+                syncStoredUserData(updated);
+                return updated;
+              });
+            }
+          })
+        );
 
         fetchUserSavedItems(session.user.id).then((savedItemsData) => {
           if (savedItemsData && Array.isArray(savedItemsData)) {
@@ -1379,7 +1479,22 @@ export default function App() {
           }
         });
       } else {
-        syncRemoteNotifications(undefined);
+        // Only clear local user state if this device has no locally signed-in user.
+        // Do NOT sign this device out just because another device invalidated its remote session.
+        let hasLocalUser = false;
+        try {
+          const raw = localStorage.getItem('user_data');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            hasLocalUser = Boolean(parsed && (parsed.id || parsed.email) && parsed.id !== 'guest' && parsed.id !== 'guest_deleted');
+          }
+        } catch {}
+
+        if (!hasLocalUser) {
+          syncStoredUserData(null);
+          notifyCartChanged();
+          syncRemoteNotifications(undefined);
+        }
       }
     }).catch(() => {
       // Ignore if supabase credentials or network unavailable
@@ -1401,15 +1516,14 @@ export default function App() {
         const deletedIds = getDeletedListingIds();
         const cachedUserListings = getLocalUserListings(session.user.id).filter((l) => !deletedIds.has(l.id));
 
-        if (cachedUserListings.length > 0) {
-          setUserOwnListings(cachedUserListings);
-        }
+        setUserOwnListings(cachedUserListings);
 
-        setUser({
+        const nextSessionUser = {
           id: session.user.id,
           name: cachedProfile?.name || displayName,
           surname: cachedProfile?.surname || userMeta.surname || '',
           bio: cachedProfile?.bio || userMeta.bio || 'Interior design lover, buying and selling unique pre-loved furniture pieces.',
+          gender: cachedProfile?.gender || userMeta.gender || '',
           email: cachedProfile?.email || session.user.email || '',
           avatar:
             cachedProfile?.avatar ||
@@ -1423,7 +1537,11 @@ export default function App() {
           isLoggedIn: true,
           isProfileUpdated: isUserProfileUpdated(session.user.id) || !!cachedProfile?.name,
           profileCompleted: isUserProfileUpdated(session.user.id) || !!cachedProfile?.name,
-        });
+        };
+
+        syncStoredUserData(nextSessionUser);
+        setUser(nextSessionUser);
+        notifyCartChanged();
 
 
 
@@ -1431,23 +1549,39 @@ export default function App() {
         setNotifications(storedNotifs);
         syncRemoteNotifications(session.user.id);
 
-        fetchUserProfile(session.user.id).then((dbProfile) => {
-          if (dbProfile) {
-            const isUpdated = isUserProfileUpdated(session.user.id) || !!dbProfile.name;
-            setUser((prev) => ({
-              ...prev,
-              name: dbProfile.name || prev.name,
-              surname: dbProfile.surname !== undefined ? dbProfile.surname : prev.surname,
-              bio: dbProfile.bio !== undefined ? dbProfile.bio : prev.bio,
-              email: dbProfile.email || prev.email,
-              avatar: dbProfile.avatar || prev.avatar,
-              phone: dbProfile.phone || prev.phone,
-              location: dbProfile.location || prev.location,
-              isProfileUpdated: isUpdated || prev.isProfileUpdated,
-              profileCompleted: isUpdated || prev.profileCompleted,
-            }));
-          }
-        });
+        ensureUserProfileExists({
+          id: session.user.id,
+          name: cachedProfile?.name || userMeta.first_name || displayName,
+          surname: cachedProfile?.surname || userMeta.surname || '',
+          email: cachedProfile?.email || session.user.email || '',
+          avatar: cachedProfile?.avatar || userMeta.avatar_url || DEFAULT_AVATAR_IMAGE,
+          phone: cachedProfile?.phone || userMeta.phone || '',
+          location: cachedProfile?.location || userMeta.location || 'Gauteng',
+          gender: cachedProfile?.gender || userMeta.gender || '',
+        }).then(() =>
+          fetchUserProfile(session.user.id).then((dbProfile) => {
+            if (dbProfile) {
+              const isUpdated = isUserProfileUpdated(session.user.id) || !!dbProfile.name;
+              setUser((prev) => {
+                const updated: UserAccount = {
+                  ...prev,
+                  name: dbProfile.name || prev.name,
+                  surname: dbProfile.surname !== undefined ? dbProfile.surname : prev.surname,
+                  bio: dbProfile.bio !== undefined ? dbProfile.bio : prev.bio,
+                  gender: dbProfile.gender !== undefined ? dbProfile.gender : prev.gender,
+                  email: dbProfile.email || prev.email,
+                  avatar: dbProfile.avatar || prev.avatar,
+                  phone: dbProfile.phone || prev.phone,
+                  location: dbProfile.location || prev.location,
+                  isProfileUpdated: isUpdated || prev.isProfileUpdated,
+                  profileCompleted: isUpdated || prev.profileCompleted,
+                };
+                syncStoredUserData(updated);
+                return updated;
+              });
+            }
+          })
+        );
 
         fetchUserSavedItems(session.user.id).then((savedItemsData) => {
           if (savedItemsData && Array.isArray(savedItemsData)) {
@@ -1469,11 +1603,25 @@ export default function App() {
           }
         });
       } else {
+        // Ignore remote/background SIGNED_OUT events from other devices unless this device explicitly signed out.
+        let hasLocalUser = false;
+        try {
+          const raw = localStorage.getItem('user_data');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            hasLocalUser = Boolean(parsed && (parsed.id || parsed.email) && parsed.id !== 'guest' && parsed.id !== 'guest_deleted');
+          }
+        } catch {}
 
-        setUser(INITIAL_USER);
-        setUserOwnListings([]);
-        setNotifications(getStoredNotifications());
-        syncRemoteNotifications(undefined);
+        if (isExplicitLocalLogoutRef.current || !hasLocalUser) {
+          syncStoredUserData(null);
+          clearLegacyUnscopedUserStorage();
+          setUser(INITIAL_USER);
+          setUserOwnListings([]);
+          notifyCartChanged();
+          setNotifications(getStoredNotifications());
+          syncRemoteNotifications(undefined);
+        }
       }
     });
 
@@ -1747,6 +1895,7 @@ export default function App() {
         actionCallback();
         return;
       }
+      rememberAuthReturnPath();
       setAuthMode('signin');
       goTo('/auth?mode=signin');
       return;
@@ -1757,6 +1906,7 @@ export default function App() {
       if (!error && session && session.user) {
         actionCallback();
       } else {
+        rememberAuthReturnPath();
         setAuthMode('signin');
         goTo('/auth?mode=signin');
       }
@@ -1764,6 +1914,7 @@ export default function App() {
       if (user.isLoggedIn || localStorage.getItem('user_data')) {
         actionCallback();
       } else {
+        rememberAuthReturnPath();
         setAuthMode('signin');
         goTo('/auth?mode=signin');
       }
@@ -1804,7 +1955,7 @@ export default function App() {
     });
   };
 
-  // Toggle Save Item & Persist to Supabase
+  // Toggle Save Item & Persist to Supabase `saved_listings`
   const handleToggleSave = async (itemId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     requireAuth(async () => {
@@ -1821,9 +1972,33 @@ export default function App() {
       showToast(isCurrentlySaved ? 'Item removed from wishlist' : 'Item saved to your wishlist');
 
       if (isCurrentlySaved) {
+        setSavedItemImages((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
         await removeSavedListingForUser(user.id, itemId);
       } else {
-        await saveListingForUser(user.id, itemId);
+        const targetItem =
+          furnitureList.find((i) => i.id === itemId) ||
+          (selectedItem?.id === itemId ? selectedItem : undefined);
+        const result = await saveListingForUser(
+          user.id,
+          itemId,
+          targetItem
+            ? {
+                imageUrl: targetItem.imageUrl,
+                title: targetItem.title,
+                price: targetItem.price,
+              }
+            : undefined
+        );
+        if (result?.imageUrl) {
+          setSavedItemImages((prev) => ({
+            ...prev,
+            [itemId]: result.imageUrl!,
+          }));
+        }
       }
     });
   };
@@ -2145,9 +2320,9 @@ export default function App() {
     );
 
     if (reportRes.success) {
-      showToast(`Listing "${item.title}" reported for review. Thank you for keeping PinIn safe.`);
+      showToast("Reported. We'll review it.");
     } else {
-      showToast(`Report received: "${reason}". Our team will inspect this listing.`);
+      showToast("Reported. We'll review it.");
     }
   };
 
@@ -2261,7 +2436,9 @@ export default function App() {
       localStorage.removeItem('pinin-auth-v2');
       localStorage.removeItem('user_token');
       localStorage.removeItem('user_data');
+      clearLegacyUnscopedUserStorage();
       sessionStorage.clear();
+      notifyCartChanged();
     } catch (err) {
       console.warn('Account deletion note:', err);
     }
@@ -2352,43 +2529,99 @@ export default function App() {
     }
   };
 
+  const AUTH_RETURN_STORAGE_KEY = 'pinin_auth_return_to';
+  const AUTH_ROUTE_PATHS = [
+    '/auth',
+    '/login',
+    '/register',
+    '/forgot-password',
+    '/verify-reset-code',
+    '/new-password',
+  ];
+
+  const rememberAuthReturnPath = () => {
+    if (!AUTH_ROUTE_PATHS.includes(location.pathname)) {
+      const currentFullPath = `${location.pathname}${location.search || ''}`;
+      authReturnPathRef.current = currentFullPath;
+      try {
+        sessionStorage.setItem(AUTH_RETURN_STORAGE_KEY, currentFullPath);
+      } catch {}
+    }
+  };
+
   // Auth handlers
   const handleOpenAuth = (mode: 'signin' | 'register' = 'signin') => {
+    rememberAuthReturnPath();
     setAuthMode(mode);
     goTo(`/auth?mode=${mode}`);
   };
 
   const handleAuthSuccess = (authenticatedUser: UserAccount) => {
+    syncStoredUserData(authenticatedUser);
+    mergeGuestCartIntoUserCart();
+    setUserOwnListings([]);
     setUser(authenticatedUser);
-    if (authenticatedUser.id) {
+    notifyCartChanged();
 
+    let returnTo = authReturnPathRef.current;
+    if (!returnTo) {
+      try {
+        returnTo = sessionStorage.getItem(AUTH_RETURN_STORAGE_KEY);
+      } catch {}
     }
-    goTo('/', -1);
-    showToast('Welcome to PinIn!');
+    authReturnPathRef.current = null;
+    try {
+      sessionStorage.removeItem(AUTH_RETURN_STORAGE_KEY);
+    } catch {}
+
+    const safeReturnTo =
+      returnTo && !AUTH_ROUTE_PATHS.some((routePath) => returnTo!.startsWith(routePath))
+        ? returnTo
+        : '/';
+
+    goTo(safeReturnTo, -1);
+    showToast('Welcome to PinIn');
   };
 
-  // Local-only Logout - does NOT affect sessions on other devices
+  // Strictly device-local Logout - NEVER sends a server logout request or signs out other devices
   const handleLogout = async () => {
+    isExplicitLocalLogoutRef.current = true;
     try {
+      // 1. Stop background token auto-refresh on this device only (do NOT call supabase.auth.signOut,
+      // which hits /auth/v1/logout on the server and can invalidate sessions on other devices)
+      try {
+        supabase.auth.stopAutoRefresh();
+      } catch {}
 
-
-      // 1. Local signout only - DOES NOT affect other devices
-      await supabase.auth.signOut({ scope: 'local' });
-
-      // 2. Clear local app auth state only
+      // 2. Clear ONLY this device's local auth storage keys
       localStorage.removeItem('pinin-auth-v2');
+      localStorage.removeItem('pinin-auth-v2-code-verifier');
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          if (key && /^sb-.*-auth-token/i.test(key)) {
+            localStorage.removeItem(key);
+          }
+        }
+      } catch {}
       localStorage.removeItem('user_token');
       localStorage.removeItem('user_data');
+      clearLegacyUnscopedUserStorage();
       sessionStorage.clear();
       setUser(INITIAL_USER);
+      setUserOwnListings([]);
+      notifyCartChanged();
 
-      // 3. Redirect to home
+      // 3. Reload to home so this device starts with a clean signed-out client instance
       window.location.href = '/';
     } catch (e) {
       console.error(e);
-      // Force clear even if error
-      localStorage.clear();
-      sessionStorage.clear();
+      try {
+        localStorage.removeItem('pinin-auth-v2');
+        localStorage.removeItem('user_token');
+        localStorage.removeItem('user_data');
+        sessionStorage.clear();
+      } catch {}
       setUser(INITIAL_USER);
       window.location.href = '/';
     }
@@ -2449,12 +2682,20 @@ export default function App() {
         const itemGender = (item.gender || '').toLowerCase().trim();
         if (itemGender) {
           // Explicit gender assigned from Supabase
-          const itemMatchesLadies = itemGender === 'ladies' || itemGender === 'women';
+          const itemMatchesLadies =
+            itemGender === 'ladies' ||
+            itemGender === 'women' ||
+            itemGender === 'woman' ||
+            itemGender === 'female';
+          const itemMatchesMen =
+            itemGender === 'men' ||
+            itemGender === 'man' ||
+            itemGender === 'male';
           if (isLadiesActive) {
             if (!itemMatchesLadies && itemGender !== 'unisex') {
               return false;
             }
-          } else if (itemGender !== activeGender && itemGender !== 'unisex') {
+          } else if (!itemMatchesMen && itemGender !== 'unisex') {
             return false;
           }
         } else {
@@ -2674,12 +2915,128 @@ export default function App() {
   // Aliased for product catalog in results and search views
   const filteredProducts = filteredFurniture;
 
+  // Keep signed-in user's gender synced with Supabase `profiles` table (including admin updates for existing accounts)
+  useEffect(() => {
+    if (!user.isLoggedIn || !user.id || user.id === 'guest' || user.id === 'guest_deleted') {
+      return;
+    }
+
+    let isMounted = true;
+    const refreshUserGenderFromDb = () => {
+      fetchUserProfile(user.id)
+        .then((dbProfile) => {
+          if (!isMounted || !dbProfile) return;
+          if (dbProfile.gender !== undefined) {
+            setUser((prev) => {
+              if (prev.id !== user.id || prev.gender === dbProfile.gender) return prev;
+              const updated: UserAccount = { ...prev, gender: dbProfile.gender };
+              syncStoredUserData(updated);
+              return updated;
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshUserGenderFromDb();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshUserGenderFromDb();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let profileChannel: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      profileChannel = supabase
+        .channel(`profile-gender-${user.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'profiles',
+            filter: `id=eq.${user.id}`,
+          },
+          (payload) => {
+            const nextGender =
+              payload.new && (payload.new as any).gender !== undefined
+                ? String((payload.new as any).gender || '').trim()
+                : undefined;
+            if (isMounted && nextGender !== undefined) {
+              setUser((prev) => {
+                if (prev.id !== user.id || prev.gender === nextGender) return prev;
+                const updated: UserAccount = { ...prev, gender: nextGender };
+                syncStoredUserData(updated);
+                return updated;
+              });
+            }
+          }
+        )
+        .subscribe();
+    } catch {}
+
+    return () => {
+      isMounted = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (profileChannel) {
+        try {
+          supabase.removeChannel(profileChannel);
+        } catch {}
+      }
+    };
+  }, [user.isLoggedIn, user.id]);
+
   // Dedicated home page feed: ONLY show listings where showAtHomePage === 'show at home page'
+  // When signed in and user has a gender set in Supabase `profiles.gender`, show ONLY listings
+  // matching that gender ('men' for Male, 'ladies' for Female/Woman).
   // Sorted by homePageOrder ascending (e.g. 1, 2, 3...)
   const homeProducts = useMemo(() => {
+    const normalizeGenderTarget = (raw?: string | null): 'men' | 'ladies' | '' => {
+      const val = String(raw || '').toLowerCase().trim();
+      if (!val) return '';
+      if (
+        val === 'male' ||
+        val === 'men' ||
+        val === 'man' ||
+        val === 'mens' ||
+        val === "men's" ||
+        val === 'm' ||
+        val === 'boy' ||
+        val === 'boys'
+      ) {
+        return 'men';
+      }
+      if (
+        val === 'female' ||
+        val === 'ladies' ||
+        val === 'lady' ||
+        val === 'woman' ||
+        val === 'women' ||
+        val === 'womens' ||
+        val === "women's" ||
+        val === 'f' ||
+        val === 'girl' ||
+        val === 'girls'
+      ) {
+        return 'ladies';
+      }
+      return '';
+    };
+
+    const userGenderTarget = user.isLoggedIn ? normalizeGenderTarget(user.gender) : '';
+
     const forHome = furnitureList.filter((item) => {
       const showVal = String(item.showAtHomePage || '').toLowerCase().trim();
-      return showVal === 'show at home page';
+      if (showVal !== 'show at home page') return false;
+
+      if (userGenderTarget) {
+        const itemGenderTarget = normalizeGenderTarget(item.gender);
+        return itemGenderTarget === userGenderTarget;
+      }
+
+      return true;
     });
 
     return [...forHome].sort((a, b) => {
@@ -2690,7 +3047,7 @@ export default function App() {
       }
       return b.id.localeCompare(a.id);
     });
-  }, [furnitureList]);
+  }, [furnitureList, user.isLoggedIn, user.gender]);
 
   // Active filter count for badge
   const appliedFiltersCount = useMemo(() => {
@@ -2760,16 +3117,78 @@ export default function App() {
     ).length;
   }, [notifications, user.isLoggedIn, user.id]);
 
-  const savedFurnitureList = useMemo(() => {
-    return furnitureList
-      .filter((item) => user.savedItemIds.includes(item.id))
-      .map((item) => {
-        const snapImg = savedItemImages[item.id] || localStorage.getItem(`pinin_saved_img_${user.id}_${item.id}`);
-        return {
-          ...item,
-          imageUrl: snapImg || item.imageUrl || BLANK_WHITE_IMAGE,
-        };
+  // Always refresh saved item images from Supabase `saved_listings` when entering Saved Items page
+  useEffect(() => {
+    if (location.pathname !== '/saved' || !user.isLoggedIn || !user.id || user.id === 'guest') return;
+    let active = true;
+    fetchUserSavedItems(user.id).then((savedItemsData) => {
+      if (!active || !savedItemsData || !Array.isArray(savedItemsData)) return;
+      const ids = savedItemsData.map((s) => s.listing_id).filter(Boolean);
+      const imgMap: Record<string, string> = {};
+      savedItemsData.forEach((s) => {
+        if (s.listing_id && s.image_url) {
+          imgMap[s.listing_id] = s.image_url;
+        }
       });
+      setUser((prev) => ({ ...prev, savedItemIds: ids }));
+      setSavedItemImages((prev) => ({ ...prev, ...imgMap }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [location.pathname, user.isLoggedIn, user.id]);
+
+  const savedFurnitureList = useMemo(() => {
+    const byId = new Map<string, FurnitureItem>();
+    furnitureList.forEach((item) => byId.set(item.id, item));
+
+    const results: FurnitureItem[] = [];
+    const seen = new Set<string>();
+
+    for (const savedId of user.savedItemIds) {
+      if (!savedId || seen.has(savedId)) continue;
+      seen.add(savedId);
+
+      const snapImg =
+        savedItemImages[savedId] ||
+        localStorage.getItem(`pinin_saved_img_${user.id}_${savedId}`) ||
+        '';
+      const existing = byId.get(savedId);
+
+      if (existing) {
+        results.push({
+          ...existing,
+          imageUrl: snapImg || existing.imageUrl || BLANK_WHITE_IMAGE,
+        });
+      } else {
+        const meta = getLocalSavedListingMeta(user.id, savedId);
+        if (snapImg || meta) {
+          results.push({
+            id: savedId,
+            title: meta?.title || 'Saved item',
+            price: Number(meta?.price) || 0,
+            category: 'Clothing',
+            location: 'Gauteng',
+            condition: 'Good',
+            imageUrl: snapImg || meta?.imageUrl || BLANK_WHITE_IMAGE,
+            additionalImages: [],
+            description: '',
+            postedAt: '',
+            seller: {
+              id: '',
+              name: 'PinIn',
+              avatar: DEFAULT_AVATAR_IMAGE,
+              rating: 5,
+              reviewCount: 0,
+              joinedDate: '',
+              responseRate: '100%',
+            },
+          });
+        }
+      }
+    }
+
+    return results;
   }, [furnitureList, user.savedItemIds, savedItemImages, user.id]);
 
   const userListings = useMemo(() => {
@@ -2813,7 +3232,7 @@ export default function App() {
   }, [location.pathname]);
 
   return (
-    <div className="min-h-screen bg-white flex flex-col font-sans text-gray-900 selection:bg-[#2D8EDE]/20 selection:text-[#2D8EDE] relative overflow-x-hidden">
+    <div className="h-[100dvh] w-full bg-white flex flex-col font-sans text-gray-900 selection:bg-[#2D8EDE]/20 selection:text-[#2D8EDE] relative overflow-hidden overscroll-none">
       {/* Toast Feedback */}
       <Toast message={toastMessage} onClose={() => setToastMessage(null)} />
 
@@ -2893,7 +3312,7 @@ export default function App() {
             <Route
               path="/"
               element={
-                <div className="h-[100dvh] max-h-[100dvh] flex flex-col font-sans text-gray-900 bg-white overflow-hidden">
+                <div className="h-[100dvh] max-h-[100dvh] flex flex-col font-sans text-gray-900 bg-white overflow-hidden overscroll-none">
                   {/* Pinned Top Header & Controls */}
                   <div className="shrink-0 z-30 bg-white border-b border-gray-200 shadow-2xs">
                     {/* Top Header: PinIn centered logo + sign in icon at top right */}
@@ -2945,10 +3364,12 @@ export default function App() {
                   <main
                     id="home-main-scroll"
                     onScroll={handleHomeScroll}
-                    className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain bg-white flex flex-col"
+                    className="flex-1 min-h-0 overflow-y-auto overscroll-none touch-pan-y bg-white flex flex-col"
                   >
                     <div className="flex-1 flex flex-col justify-between min-h-full">
                       <div className="flex-1">
+                        <NotificationPermissionBanner className="mx-3 mt-3" />
+
                         {/* Ad Banner Space: size of first two listings, swipeable, no ad label, shows only if status = 'show' */}
                         <HomeAdBanner
                           onAdClick={(link) => {
@@ -3048,6 +3469,10 @@ export default function App() {
                   onOpenCart={() => goTo('/cart')}
                   user={user}
                   onOpenAuth={handleOpenAuth}
+                  onSelectItem={(related) => {
+                    setSelectedItem(related);
+                    goTo(`/item/${related.id}`);
+                  }}
                   onClose={() => {
                     if (new URLSearchParams(location.search).get('from') === 'saved') {
                       goTo('/saved', -1);
@@ -3082,6 +3507,10 @@ export default function App() {
                   onOpenCart={() => goTo('/cart')}
                   user={user}
                   onOpenAuth={handleOpenAuth}
+                  onSelectItem={(related) => {
+                    setSelectedItem(related);
+                    goTo(`/item/${related.id}`);
+                  }}
                   onClose={() => {
                     if (new URLSearchParams(location.search).get('from') === 'saved') {
                       goTo('/saved', -1);
@@ -3114,6 +3543,10 @@ export default function App() {
                   onOpenCart={() => goTo('/cart')}
                   user={user}
                   onOpenAuth={handleOpenAuth}
+                  onSelectItem={(related) => {
+                    setSelectedItem(related);
+                    goTo(`/item/${related.id}`);
+                  }}
                   onClose={() => {
                     if (new URLSearchParams(location.search).get('from') === 'saved') {
                       goTo('/saved', -1);
@@ -3279,6 +3712,34 @@ export default function App() {
                   }}
                   onToggleSave={handleToggleSave}
                   onViewAllResults={() => goTo('/results')}
+                  onSelectSearchOption={(term, gender, isCategory) => {
+                    if (gender === 'ladies') {
+                      setSelectedCategory('Ladies');
+                    } else if (gender === 'men') {
+                      setSelectedCategory('Men');
+                    } else {
+                      setSelectedCategory('All');
+                    }
+
+                    if (isCategory) {
+                      setSearchQuery('');
+                      setFilters((prev) => ({
+                        ...prev,
+                        category: term,
+                        categories: [term],
+                        gender,
+                      }));
+                    } else {
+                      setSearchQuery(term);
+                      setFilters((prev) => ({
+                        ...prev,
+                        category: 'all',
+                        categories: [],
+                        gender,
+                      }));
+                    }
+                    goTo('/results');
+                  }}
                   onSelectUserForChat={(targetUser) => {
                     requireAuth(() => {
                       const existing = conversations.find(
@@ -3468,6 +3929,7 @@ export default function App() {
                   initialMode={authMode}
                   onBack={handleGoHome}
                   onSuccess={handleAuthSuccess}
+                  onForgotPassword={() => goTo('/forgot-password')}
                 />
               }
             />
@@ -3479,6 +3941,7 @@ export default function App() {
                   initialMode="signin"
                   onBack={handleGoHome}
                   onSuccess={handleAuthSuccess}
+                  onForgotPassword={() => goTo('/forgot-password')}
                 />
               }
             />
@@ -3490,6 +3953,7 @@ export default function App() {
                   initialMode="register"
                   onBack={handleGoHome}
                   onSuccess={handleAuthSuccess}
+                  onForgotPassword={() => goTo('/forgot-password')}
                 />
               }
             />
@@ -3499,9 +3963,15 @@ export default function App() {
               path="/forgot-password"
               element={
                 <ForgotPasswordEmail
-                  onBack={() => goBack('/login')}
-                  onNavigateToSignIn={() => goTo('/login')}
-                  onNavigateToRegister={() => goTo('/register')}
+                  onBack={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
+                  onNavigateToSignIn={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
+                  onNavigateToRegister={() => goTo('/register', -1)}
                   onNavigateToVerify={(targetEmail) =>
                     goTo(`/verify-reset-code?email=${encodeURIComponent(targetEmail)}`)
                   }
@@ -3512,9 +3982,15 @@ export default function App() {
               path="/verify-reset-code"
               element={
                 <VerifyResetCode
-                  onBack={() => goBack('/forgot-password')}
-                  onNavigateToSignIn={() => goTo('/login')}
-                  onNavigateToRegister={() => goTo('/register')}
+                  onBack={() => {
+                    setDirection(-1);
+                    navigate('/forgot-password', { replace: true });
+                  }}
+                  onNavigateToSignIn={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
+                  onNavigateToRegister={() => goTo('/register', -1)}
                   onNavigateToNewPassword={(targetEmail) =>
                     goTo(`/new-password?email=${encodeURIComponent(targetEmail)}`)
                   }
@@ -3525,10 +4001,19 @@ export default function App() {
               path="/new-password"
               element={
                 <NewPassword
-                  onBack={() => goBack('/login')}
-                  onNavigateToSignIn={() => goTo('/login')}
-                  onNavigateToRegister={() => goTo('/register')}
-                  onSuccess={() => goTo('/login')}
+                  onBack={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
+                  onNavigateToSignIn={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
+                  onNavigateToRegister={() => goTo('/register', -1)}
+                  onSuccess={() => {
+                    setDirection(-1);
+                    navigate('/login', { replace: true });
+                  }}
                 />
               }
             />

@@ -2,91 +2,46 @@ import React, { useState, useEffect } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { DeliveryAddress } from '../types/furniture';
 import { registerBackHandler } from '../utils/backNavigation';
+import {
+  SAVED_ADDRESS_KEY,
+  ADDRESS_BOOK_KEY,
+  getLocalSavedDeliveryAddress,
+  getLocalAllSavedAddresses,
+  loadUserDeliveryAddresses,
+  saveUserDeliveryAddress,
+  deleteUserDeliveryAddress,
+  syncLocalAllAddresses,
+} from '../services/userDeliveryAddressesService';
 
-export const SAVED_ADDRESS_KEY = 'pinin_saved_delivery_address_v2';
-export const ADDRESS_BOOK_KEY = 'pinin_address_book_v2';
+export { SAVED_ADDRESS_KEY, ADDRESS_BOOK_KEY };
 
 export function getSavedDeliveryAddress(): DeliveryAddress | null {
-  try {
-    const raw = localStorage.getItem(SAVED_ADDRESS_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  return getLocalSavedDeliveryAddress();
 }
 
-export function saveDeliveryAddressToStorage(address: DeliveryAddress): void {
-  try {
-    localStorage.setItem(SAVED_ADDRESS_KEY, JSON.stringify(address));
-    // Also append / update in user's address book list
-    const existingListRaw = localStorage.getItem(ADDRESS_BOOK_KEY);
-    let list: DeliveryAddress[] = [];
-    if (existingListRaw) {
-      try {
-        const parsed = JSON.parse(existingListRaw);
-        if (Array.isArray(parsed)) list = parsed;
-      } catch {}
-    }
-    // Prepend as default/top address without duplicates, max 3 addresses
-    const filtered = list.filter(
-      (a) =>
-        !(
-          a.streetAddressLine1?.toLowerCase().trim() === address.streetAddressLine1?.toLowerCase().trim() &&
-          a.postalCode?.trim() === address.postalCode?.trim()
-        )
-    );
-    list = [address, ...filtered].slice(0, 3);
-    localStorage.setItem(ADDRESS_BOOK_KEY, JSON.stringify(list));
-  } catch (e) {
-    console.warn('Failed to save delivery address to localStorage:', e);
-  }
+export function saveDeliveryAddressToStorage(
+  address: DeliveryAddress,
+  userEmail?: string | null
+): void {
+  saveUserDeliveryAddress(address, userEmail);
 }
 
-export function saveAllAddressesToStorage(list: DeliveryAddress[]): void {
-  try {
-    const capped = list.slice(0, 3);
-    localStorage.setItem(ADDRESS_BOOK_KEY, JSON.stringify(capped));
-    if (capped.length > 0) {
-      localStorage.setItem(SAVED_ADDRESS_KEY, JSON.stringify(capped[0]));
-    } else {
-      localStorage.removeItem(SAVED_ADDRESS_KEY);
-    }
-  } catch (e) {
-    console.warn('Failed to save addresses:', e);
-  }
+export function saveAllAddressesToStorage(
+  list: DeliveryAddress[],
+  userEmail?: string | null
+): void {
+  syncLocalAllAddresses(list, userEmail);
 }
 
-export function deleteAddressFromStorage(target: DeliveryAddress): DeliveryAddress[] {
-  try {
-    const list = getAllSavedAddresses().filter(
-      (a) =>
-        !(
-          a.streetAddressLine1?.toLowerCase().trim() === target.streetAddressLine1?.toLowerCase().trim() &&
-          a.postalCode?.trim() === target.postalCode?.trim() &&
-          (a.recipientName || '').toLowerCase().trim() === (target.recipientName || '').toLowerCase().trim()
-        )
-    );
-    saveAllAddressesToStorage(list);
-    return list;
-  } catch (e) {
-    console.warn('Failed to delete address:', e);
-    return [];
-  }
+export function deleteAddressFromStorage(
+  target: DeliveryAddress,
+  userEmail?: string | null
+): DeliveryAddress[] {
+  return deleteUserDeliveryAddress(target, userEmail);
 }
 
 export function getAllSavedAddresses(): DeliveryAddress[] {
-  try {
-    const raw = localStorage.getItem(ADDRESS_BOOK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed.slice(0, 3);
-    }
-    const single = getSavedDeliveryAddress();
-    return single ? [single] : [];
-  } catch {
-    return [];
-  }
+  return getLocalAllSavedAddresses();
 }
 
 interface DeliveryAddressPageProps {
@@ -94,6 +49,7 @@ interface DeliveryAddressPageProps {
   onClose: () => void;
   onSaveAddress: (address: DeliveryAddress) => void;
   title?: string;
+  userEmail?: string;
 }
 
 /**
@@ -122,6 +78,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
   onClose,
   onSaveAddress,
   title = 'Delivery Address',
+  userEmail,
 }) => {
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
@@ -138,35 +95,57 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      let isMounted = true;
       setIsLoading(true);
       const timer = setTimeout(() => {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }, 1200);
+
+      const applyFormAddress = (addr: DeliveryAddress | null) => {
+        if (addr) {
+          setRecipientName(addr.recipientName || '');
+          setRecipientPhone(addr.recipientPhone || '');
+          setStreetAddressLine1(addr.streetAddressLine1 || '');
+          setStreetAddressLine2(addr.streetAddressLine2 || '');
+          setStreetAddressLine3(addr.streetAddressLine3 || '');
+          setCityTown(addr.cityTown || '');
+          setProvince(addr.province || '');
+          setPostalCode(addr.postalCode || '');
+          setDeliveryInstructions(addr.deliveryInstructions || '');
+        } else {
+          setRecipientName('');
+          setRecipientPhone('');
+          setStreetAddressLine1('');
+          setStreetAddressLine2('');
+          setStreetAddressLine3('');
+          setCityTown('');
+          setProvince('');
+          setPostalCode('');
+          setDeliveryInstructions('');
+        }
+      };
 
       const all = getAllSavedAddresses();
       setSavedAddresses(all);
-
-      const current = getSavedDeliveryAddress();
-      if (current) {
-        setRecipientName(current.recipientName || '');
-        setRecipientPhone(current.recipientPhone || '');
-        setStreetAddressLine1(current.streetAddressLine1 || '');
-        setStreetAddressLine2(current.streetAddressLine2 || '');
-        setStreetAddressLine3(current.streetAddressLine3 || '');
-        setCityTown(current.cityTown || '');
-        if (current.province) {
-          setProvince(current.province);
-        }
-        setPostalCode(current.postalCode || '');
-        setDeliveryInstructions(current.deliveryInstructions || '');
-      } else {
-        setProvince('');
-      }
+      const current = getSavedDeliveryAddress() || all[0] || null;
+      applyFormAddress(current);
       setFormError(null);
 
-      return () => clearTimeout(timer);
+      // Low-egress cached load from Supabase user_delivery_addresses
+      loadUserDeliveryAddresses(userEmail).then((remoteList) => {
+        if (!isMounted) return;
+        setSavedAddresses(remoteList);
+        if (!current && remoteList.length > 0) {
+          applyFormAddress(remoteList[0]);
+        }
+      });
+
+      return () => {
+        isMounted = false;
+        clearTimeout(timer);
+      };
     }
-  }, [isOpen]);
+  }, [isOpen, userEmail]);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -231,13 +210,13 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
       deliveryInstructions: deliveryInstructions.trim(),
     };
 
-    saveDeliveryAddressToStorage(newAddress);
+    saveDeliveryAddressToStorage(newAddress, userEmail);
     onSaveAddress(newAddress);
     onClose();
   };
 
   const handleSelectSavedAddress = (addr: DeliveryAddress) => {
-    saveDeliveryAddressToStorage(addr);
+    saveDeliveryAddressToStorage(addr, userEmail);
     onSaveAddress(addr);
     onClose();
   };
@@ -336,7 +315,7 @@ export const DeliveryAddressPage: React.FC<DeliveryAddressPageProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const updated = deleteAddressFromStorage(addr);
+                            const updated = deleteAddressFromStorage(addr, userEmail);
                             setSavedAddresses(updated);
                           }}
                           className="text-[11px] font-bold text-red-600 hover:text-red-700 underline cursor-pointer"

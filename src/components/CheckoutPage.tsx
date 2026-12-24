@@ -12,12 +12,18 @@ import { recordListingAsBought } from '../services/listingStockService';
 import { UserAccount, DeliveryAddress } from '../types/furniture';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import { registerBackHandler } from '../utils/backNavigation';
+import { getUserScopedKey } from '../utils/userStorage';
 import {
   DeliveryAddressPage,
   getAllSavedAddresses,
   deleteAddressFromStorage,
   saveAllAddressesToStorage,
 } from './DeliveryAddressPage';
+import {
+  loadUserDeliveryAddresses,
+  saveUserDeliveryAddress,
+} from '../services/userDeliveryAddressesService';
+import { fetchDeliveryMethods } from '../services/deliveryMethodsService';
 
 interface CheckoutPageProps {
   isOpen: boolean;
@@ -176,11 +182,14 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
   const [isAddNewAddressOpen, setIsAddNewAddressOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [resolvedDeliveryFee, setResolvedDeliveryFee] = useState<number>(Number(deliveryFee) || 0);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
   const onOrderSuccessRef = React.useRef(onOrderSuccess);
   onOrderSuccessRef.current = onOrderSuccess;
+  const deliveryAddressRef = React.useRef(deliveryAddress);
+  deliveryAddressRef.current = deliveryAddress;
   const isAddNewAddressOpenRef = React.useRef(isAddNewAddressOpen);
   isAddNewAddressOpenRef.current = isAddNewAddressOpen;
   const paystackRef = React.useRef<PaystackPop | null>(null);
@@ -205,7 +214,46 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       }
       return;
     }
-    return registerBackHandler(() => {
+
+    let isMounted = true;
+    const fallbackAddr = deliveryAddressRef.current;
+    const saved = getAllSavedAddresses().slice(0, 3);
+    const nextList = saved.length > 0 ? saved : fallbackAddr ? [fallbackAddr] : [];
+    setAddressList(nextList);
+    setSelectedAddressIndex(nextList.length > 0 ? 0 : -1);
+    setIsAddressConfirmed(false);
+    setResolvedDeliveryFee(Number(deliveryFee) || 0);
+
+    fetchDeliveryMethods()
+      .then((methods) => {
+        if (!isMounted || !methods || methods.length === 0) return;
+        const matched =
+          methods.find(
+            (m) =>
+              (m.name || '').trim().toLowerCase() ===
+              (deliveryMethodName || '').trim().toLowerCase()
+          ) || methods[0];
+        if (matched && Number.isFinite(Number(matched.price))) {
+          setResolvedDeliveryFee(Number(matched.price));
+        }
+      })
+      .catch(() => {});
+
+    if (user?.isLoggedIn && user?.email) {
+      loadUserDeliveryAddresses(user.email).then((remoteList) => {
+        if (!isMounted) return;
+        const currentFallback = deliveryAddressRef.current;
+        const resolvedList = remoteList.length > 0 ? remoteList.slice(0, 3) : currentFallback ? [currentFallback] : [];
+        setAddressList(resolvedList);
+        setSelectedAddressIndex((prev) => {
+          if (resolvedList.length === 0) return -1;
+          if (prev >= 0 && prev < resolvedList.length) return prev;
+          return 0;
+        });
+      });
+    }
+
+    const unregisterBack = registerBackHandler(() => {
       if (isPaymentModalOpenRef.current && paystackRef.current) {
         try {
           paystackRef.current.cancelTransaction();
@@ -222,7 +270,12 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       onCloseRef.current();
       return true;
     });
-  }, [isOpen]);
+
+    return () => {
+      isMounted = false;
+      unregisterBack();
+    };
+  }, [isOpen, deliveryFee, deliveryMethodName, user?.isLoggedIn, user?.id, user?.email]);
 
   useEffect(() => {
     return () => {
@@ -246,12 +299,13 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       ? addressList[selectedAddressIndex]
       : deliveryAddress;
 
-  // Calculate total amount including delivery fee
+  // Calculate total amount including delivery fee from Supabase delivery_methods
   const itemsSubtotal = items.reduce(
     (sum, item) => sum + (Number(item.price) || 0) * (item.quantity || 1),
     0
   );
-  const totalAmount = itemsSubtotal + (deliveryFee || 0);
+  const effectiveDeliveryFee = Number(resolvedDeliveryFee) || 0;
+  const totalAmount = itemsSubtotal + effectiveDeliveryFee;
 
   const handlePay = async () => {
     if (!activeAddress) {
@@ -310,7 +364,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         itemPrice: items[0]?.price || 0,
         price: totalAmount,
         quantity: totalQuantity,
-        deliveryFee: deliveryFee,
+        deliveryFee: effectiveDeliveryFee,
         delivery: deliverySummary,
         deliveryAddressText,
         status: 'pending',
@@ -408,9 +462,23 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       const purchasedItemsSnapshot = [...items];
       const createdOrder = res.order;
 
-      const completeOrderSuccess = () => {
+      const completeOrderSuccess = async () => {
         if (completedOrderIdsRef.current.has(createdOrder.id)) return;
         completedOrderIdsRef.current.add(createdOrder.id);
+
+        try {
+          await supabase
+            .from('orders')
+            .update({ status: 'Order placed', delivery_status: 'Order placed' })
+            .eq('id', createdOrder.id);
+
+          const { data, error } = await supabase.functions.invoke('send-order-email', {
+            body: { order_id: createdOrder.id, type: 'purchase' }
+          });
+          console.log('Email result:', data, error);
+        } catch (e) {
+          console.error('Email invoke failed:', e);
+        }
 
         purchasedItemsSnapshot.forEach((i) => {
           const targetId = i.listingId || i.id;
@@ -421,7 +489,10 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
         });
 
         try {
-          localStorage.setItem('pinin_has_ever_ordered', 'true');
+          const orderedKey = getUserScopedKey('pinin_has_ever_ordered_v2', user?.id || user?.email);
+          if (orderedKey) {
+            localStorage.setItem(orderedKey, 'true');
+          }
         } catch {}
 
         setIsSubmitting(false);
@@ -591,7 +662,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       {/* Main Content Area */}
       <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto divide-y divide-gray-300">
         {/* 3, 4, 5: Picture of item (left) + Price & Quantity (right) */}
-        <section aria-label="Items being bought" className="w-full">
+        <section aria-label="Items being bought" className="w-full divide-y divide-gray-300">
           {items.map((item) => (
             <div
               key={item.id}
@@ -649,6 +720,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
                       if (selectedAddressIndex !== idx) {
                         setSelectedAddressIndex(idx);
                         setIsAddressConfirmed(false); // Let user confirm the one they want!
+                        saveUserDeliveryAddress(addr, user?.email);
                         onUpdateDeliveryAddress(addr);
                         setErrorMessage('');
                       }
@@ -656,13 +728,14 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
                     onConfirm={() => {
                       if (!isSelected) {
                         setSelectedAddressIndex(idx);
+                        saveUserDeliveryAddress(addr, user?.email);
                         onUpdateDeliveryAddress(addr);
                       }
                       setIsAddressConfirmed((prev) => !prev);
                       setErrorMessage('');
                     }}
                     onDelete={() => {
-                      const updated = deleteAddressFromStorage(addr).slice(0, 3);
+                      const updated = deleteAddressFromStorage(addr, user?.email).slice(0, 3);
                       setAddressList(updated);
                       if (selectedAddressIndex === idx) {
                         setIsAddressConfirmed(false);
@@ -737,6 +810,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
       <DeliveryAddressPage
         isOpen={isAddNewAddressOpen}
         onClose={() => setIsAddNewAddressOpen(false)}
+        userEmail={user?.email}
         onSaveAddress={(newAddr) => {
           const updated = [
             newAddr,
@@ -749,7 +823,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
             ),
           ].slice(0, 3);
           setAddressList(updated);
-          saveAllAddressesToStorage(updated);
+          saveAllAddressesToStorage(updated, user?.email);
           setSelectedAddressIndex(0);
           setIsAddressConfirmed(false); // DO NOT display it as address confirmed already!
           onUpdateDeliveryAddress(newAddr);

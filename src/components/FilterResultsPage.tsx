@@ -6,7 +6,8 @@ import {
   Bookmark,
 } from 'lucide-react';
 import { FurnitureItem, FilterState } from '../types/furniture';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { BLANK_WHITE_IMAGE, getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getListingThumbnailFromStorage } from '../services/storageService';
 
 interface FilterResultsPageProps {
   isOpen: boolean;
@@ -33,6 +34,37 @@ const ResultItemCard: React.FC<{
   onToggleSave?: (itemId: string, e: React.MouseEvent) => void;
 }> = ({ item, isSaved, onSelectItem, onToggleSave }) => {
   const [isLoaded, setIsLoaded] = useState(false);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string>(
+    item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE ? item.imageUrl : BLANK_WHITE_IMAGE
+  );
+
+  useEffect(() => {
+    let isMounted = true;
+    if (item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE) {
+      setThumbnailUrl(item.imageUrl);
+    }
+
+    const fetchThumbnail = async () => {
+      try {
+        const url = await getListingThumbnailFromStorage(item.id);
+        if (!isMounted) return;
+        if (url && url !== BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(url);
+        } else if (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
+      } catch {
+        if (isMounted && (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE)) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
+      }
+    };
+
+    fetchThumbnail();
+    return () => {
+      isMounted = false;
+    };
+  }, [item.id, item.imageUrl]);
 
   return (
     <div
@@ -47,16 +79,17 @@ const ResultItemCard: React.FC<{
         )}
 
         <img
-          src={getOptimizedImageUrl(item.imageUrl, { width: 400, quality: 70, format: 'webp' })}
+          src={
+            thumbnailUrl && thumbnailUrl !== BLANK_WHITE_IMAGE
+              ? getOptimizedImageUrl(thumbnailUrl, { width: 400, quality: 70, format: 'webp' })
+              : BLANK_WHITE_IMAGE
+          }
           alt={item.title}
           onLoad={() => setIsLoaded(true)}
           onError={(e) => {
             setIsLoaded(true);
             const target = e.currentTarget;
-            if (!target.dataset.fallback) {
-              target.dataset.fallback = 'true';
-              target.src = 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=800&auto=format&fit=crop&q=80';
-            }
+            target.src = BLANK_WHITE_IMAGE;
           }}
           className={`w-full h-full object-cover group-hover:scale-105 transition-all duration-300 rounded-none ${
             isLoaded ? 'opacity-100' : 'opacity-0'

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { FurnitureItem } from '../types/furniture';
 import { BLANK_WHITE_IMAGE } from '../utils/imageOptimizer';
-import { supabase } from '../supabaseClient';
+import { getListingThumbnailFromStorage } from '../services/storageService';
 import { Bookmark, MoreVertical, Flag } from 'lucide-react';
 
 interface FurnitureCardProps {
@@ -35,27 +35,21 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
     let isMounted = true;
     if (item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE) {
       setThumbnailUrl(item.imageUrl);
-      return;
     }
 
     const fetchThumbnail = async () => {
       try {
-        const idStr = item.id.toString();
-        const { data: files } = await supabase.storage.from('listing-images').list(idStr);
+        const url = await getListingThumbnailFromStorage(item.id);
         if (!isMounted) return;
-        if (files && files.length > 0) {
-          const validFiles = files.filter((f) => !f.name.startsWith('.'));
-          if (validFiles.length > 0) {
-            const { data } = supabase.storage.from('listing-images').getPublicUrl(`${idStr}/${validFiles[0].name}`);
-            if (data?.publicUrl) {
-              setThumbnailUrl(data.publicUrl);
-              return;
-            }
-          }
+        if (url && url !== BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(url);
+        } else if (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
         }
-        setThumbnailUrl(BLANK_WHITE_IMAGE);
       } catch {
-        if (isMounted) setThumbnailUrl(BLANK_WHITE_IMAGE);
+        if (isMounted && (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE)) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
       }
     };
 

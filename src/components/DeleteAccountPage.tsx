@@ -224,6 +224,29 @@ export const DeleteAccountPage: React.FC<DeleteAccountPageProps> = ({
               >
                 Keep Account
               </button>
+
+              <div className="pt-2 text-center">
+                <p className="text-xs font-semibold text-[#2D8EDE]">
+                  Learn more about our{' '}
+                  <a
+                    href="https://www.pinin.co.za/terms-conditions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#2D8EDE] hover:underline cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </a>{' '}
+                  and{' '}
+                  <a
+                    href="https://www.pinin.co.za/privacy-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#2D8EDE] hover:underline cursor-pointer"
+                  >
+                    privacy policy
+                  </a>
+                </p>
+              </div>
             </div>
           </form>
         </div>

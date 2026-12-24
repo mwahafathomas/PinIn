@@ -165,31 +165,14 @@ export const ContactUsPage: React.FC<ContactUsPageProps> = ({
 
   return (
     <div
-      className="contact-us-page fixed inset-0 z-50 bg-gray-50 overflow-y-auto flex flex-col font-sans select-none"
-      style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+      className="contact-us-page no-scrollbar fixed inset-0 z-50 bg-gray-50 overflow-y-auto overflow-x-hidden flex flex-col font-sans select-none"
+      style={{
+        scrollbarWidth: 'none',
+        msOverflowStyle: 'none',
+        scrollbarColor: 'transparent transparent',
+        WebkitOverflowScrolling: 'touch',
+      }}
     >
-      <style>{`
-        .contact-us-page {
-          scrollbar-width: none !important;
-          -ms-overflow-style: none !important;
-        }
-        .contact-us-page::-webkit-scrollbar {
-          display: none !important;
-          width: 0 !important;
-          height: 0 !important;
-          background: transparent !important;
-        }
-        .contact-us-page * {
-          scrollbar-width: none !important;
-          -ms-overflow-style: none !important;
-        }
-        .contact-us-page *::-webkit-scrollbar {
-          display: none !important;
-          width: 0 !important;
-          height: 0 !important;
-          background: transparent !important;
-        }
-      `}</style>
       {/* Centered Message Sent / Status Popup */}
       {toast && (
         <div className="fixed inset-0 z-[100] bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 pointer-events-auto">
