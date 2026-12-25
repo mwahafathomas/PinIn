@@ -66,11 +66,11 @@ export const HomeAdBanner: React.FC<HomeAdBannerProps> = ({ onAdClick }) => {
         Pure swipe left/right without any < & > arrow buttons.
         Zero mention of the word 'ad'.
       */}
-      <div className="relative w-full aspect-16/9 sm:aspect-2/1 max-h-[250px] bg-gray-100 border border-gray-200 overflow-hidden shadow-xs">
+      <div className="relative w-full aspect-16/9 sm:aspect-2/1 max-h-[250px] bg-gray-100 border border-gray-200 overflow-clip shadow-xs">
         <div
           ref={carouselRef}
           onScroll={handleScroll}
-          className="w-full h-full flex overflow-x-auto snap-x snap-mandatory scrollbar-none touch-pan-x"
+          className="w-full h-full flex overflow-x-auto snap-x snap-mandatory scrollbar-none [touch-action:pan-x_pan-y] overscroll-x-contain overscroll-y-auto"
         >
           {allImages.map((item, idx) => (
             <div

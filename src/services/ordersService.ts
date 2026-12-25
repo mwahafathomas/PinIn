@@ -1,6 +1,7 @@
 import { supabase } from '../supabaseClient';
 import { archiveListingImage } from './listingArchiveService';
 import { snapshotListingImageToOrderBucket } from './storageService';
+import { getUserScopedKey, normalizeUserKey } from '../utils/userStorage';
 
 export interface OrderItem {
   listingId?: string;
@@ -56,7 +57,11 @@ export interface OrderRecord {
   deliveryFee?: number;
 }
 
-const ORDERS_STORAGE_KEY = 'pinin_orders_history_v1';
+const ORDERS_STORAGE_BASE_KEY = 'pinin_orders_history_v2';
+
+function getOrdersStorageKey(explicitUserKey?: string | null): string | null {
+  return getUserScopedKey(ORDERS_STORAGE_BASE_KEY, explicitUserKey);
+}
 
 // Generate a readable PinIn order number (e.g. PIN-839210)
 export function generateOrderNumber(): string {
@@ -72,10 +77,12 @@ export function calculateDeliveryEstimation(baseDate: Date = new Date()): string
   return `2 to 5 days (${start.toLocaleDateString('en-ZA', options)} - ${end.toLocaleDateString('en-ZA', options)})`;
 }
 
-// Local cache helpers
-export function getLocalOrders(): OrderRecord[] {
+// Local cache helpers scoped per active user
+export function getLocalOrders(explicitUserKey?: string | null): OrderRecord[] {
   try {
-    const raw = localStorage.getItem(ORDERS_STORAGE_KEY);
+    const storageKey = getOrdersStorageKey(explicitUserKey);
+    if (!storageKey) return [];
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -86,9 +93,12 @@ export function getLocalOrders(): OrderRecord[] {
 
 export function saveLocalOrder(order: OrderRecord): void {
   try {
-    const orders = getLocalOrders();
+    const userKey = order.buyerId || order.buyerEmail || order.userEmail;
+    const storageKey = getOrdersStorageKey(userKey);
+    if (!storageKey) return;
+    const orders = getLocalOrders(userKey);
     const updated = [order, ...orders.filter((o) => o.id !== order.id && o.orderNumber !== order.orderNumber)];
-    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(updated));
+    localStorage.setItem(storageKey, JSON.stringify(updated));
   } catch (e) {
     console.warn('Failed to save order to localStorage:', e);
   }
@@ -96,14 +106,40 @@ export function saveLocalOrder(order: OrderRecord): void {
 
 export function saveMultipleLocalOrders(newOrders: OrderRecord[]): void {
   try {
-    const orders = getLocalOrders();
+    const first = newOrders[0];
+    const userKey = first?.buyerId || first?.buyerEmail || first?.userEmail;
+    const storageKey = getOrdersStorageKey(userKey);
+    if (!storageKey) return;
+    const orders = getLocalOrders(userKey);
     const newNumbers = new Set(newOrders.map((o) => o.orderNumber));
     const filteredOld = orders.filter((o) => !newNumbers.has(o.orderNumber));
     const combined = [...newOrders, ...filteredOld];
-    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(combined));
+    localStorage.setItem(storageKey, JSON.stringify(combined));
   } catch (e) {
     console.warn('Failed to save orders to localStorage:', e);
   }
+}
+
+export function updateLocalOrderStatus(
+  orderId: string,
+  orderNumber: string | undefined,
+  updates: Partial<OrderRecord>,
+  explicitUserKey?: string | null
+): void {
+  try {
+    const storageKey = getOrdersStorageKey(explicitUserKey);
+    if (!storageKey) return;
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const updated = parsed.map((o: OrderRecord) =>
+      o.id === orderId || (orderNumber && o.orderNumber === orderNumber)
+        ? { ...o, ...updates }
+        : o
+    );
+    localStorage.setItem(storageKey, JSON.stringify(updated));
+  } catch {}
 }
 
 export interface PlaceOrderItemInput {
@@ -323,16 +359,49 @@ export async function createOrder(data: {
     created_at: dateBoughtIso,
   };
 
-  // Snapshot listing image to order-images bucket using order ID as filename
-  let snapshotImageUrl: string | null = null;
-  const primaryListingId = itemsToProcess[0]?.listingId || record.listingId;
-  if (primaryListingId) {
-    snapshotImageUrl = await snapshotListingImageToOrderBucket(primaryListingId, `Order_${orderId}`);
-  }
-  if (!snapshotImageUrl) {
-    snapshotImageUrl = imagesList[0] || data.imageUrl || null;
-  }
-  record.imageUrl = snapshotImageUrl || undefined;
+  // Snapshot EVERY purchased item image to the durable order-images bucket so deleting a listing never breaks order images
+  const snapshottedItems: OrderItem[] = await Promise.all(
+    orderItemsList.map(async (item, idx) => {
+      const targetName = idx === 0 ? `Order_${orderId}` : `Order_${orderId}_${idx}`;
+      const snap = await snapshotListingImageToOrderBucket(
+        item.listingId || record.listingId || orderId,
+        targetName,
+        item.imageUrl || (idx === 0 ? data.imageUrl : undefined)
+      );
+      return {
+        ...item,
+        imageUrl: snap || item.imageUrl || undefined,
+      };
+    })
+  );
+
+  const durableImagesList = Array.from(
+    new Set(
+      snapshottedItems
+        .map((item) => item.imageUrl)
+        .filter((img): img is string => typeof img === 'string' && img.trim().length > 0)
+    )
+  );
+
+  const primarySnapshotUrl =
+    durableImagesList[0] ||
+    (await snapshotListingImageToOrderBucket(
+      record.listingId || orderId,
+      `Order_${orderId}`,
+      imagesList[0] || data.imageUrl
+    )) ||
+    imagesList[0] ||
+    data.imageUrl ||
+    null;
+
+  record.items = snapshottedItems;
+  record.imageUrl = primarySnapshotUrl || undefined;
+  record.images =
+    durableImagesList.length > 0
+      ? durableImagesList
+      : primarySnapshotUrl
+        ? [primarySnapshotUrl]
+        : [];
 
   // Cache locally immediately so user confirmation is guaranteed
   saveLocalOrder(record);
@@ -587,14 +656,28 @@ export async function recordSearchQuery(query: string, category?: string): Promi
 
 // Fetch user's orders from Supabase (or local cache fallback) with unified cart grouping
 export async function getUserOrders(userEmail?: string, buyerId?: string): Promise<OrderRecord[]> {
-  const localOrders = getLocalOrders();
+  const cleanEmail = userEmail && userEmail.trim() ? userEmail.trim().toLowerCase() : '';
+  const validBuyerId = normalizeUserKey(buyerId);
+
+  // Never query or return orders when no valid signed-in user identifier is provided
+  if (!cleanEmail && !validBuyerId) {
+    return [];
+  }
+
+  const scopedKey = validBuyerId || cleanEmail;
+  const localOrders = getLocalOrders(scopedKey).filter((ord) => {
+    const ordEmail = (ord.buyerEmail || ord.userEmail || '').trim().toLowerCase();
+    const ordBuyerId = normalizeUserKey(ord.buyerId);
+    if (validBuyerId && ordBuyerId && ordBuyerId === validBuyerId) return true;
+    if (cleanEmail && ordEmail && ordEmail === cleanEmail) return true;
+    return false;
+  });
 
   try {
     let data: any[] | null = null;
     let error: any = null;
 
-    if (userEmail && userEmail.trim()) {
-      const cleanEmail = userEmail.trim().toLowerCase();
+    if (cleanEmail) {
       const firstTry = await supabase
         .from('orders')
         .select('*')
@@ -603,12 +686,12 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
 
       data = firstTry.data;
       error = firstTry.error;
-    } else {
-      let query = supabase.from('orders').select('*').order('created_at', { ascending: false });
-      if (buyerId && buyerId !== 'guest') {
-        query = query.eq('buyer_id', buyerId);
-      }
-      const res = await query;
+    } else if (validBuyerId) {
+      const res = await supabase
+        .from('orders')
+        .select('*')
+        .eq('buyer_id', buyerId!.trim())
+        .order('created_at', { ascending: false });
       data = res.data;
       error = res.error;
     }
@@ -629,6 +712,25 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
       groupedMap.forEach((rows, orderNum) => {
         const first = rows[0];
 
+        // Always read image_url directly from the Supabase `orders` table column saved at purchase time
+        const rowImageUrls = Array.from(
+          new Set(
+            rows
+              .map((r) => (typeof r.image_url === 'string' ? r.image_url.trim() : ''))
+              .filter((url) => url.length > 0)
+          )
+        );
+        const primaryOrderImageUrl = rowImageUrls[0] || '';
+
+        const rowImageByListingId = new Map<string, string>();
+        rows.forEach((r) => {
+          const rListingId = r.listing_id ? String(r.listing_id).trim() : '';
+          const rImg = typeof r.image_url === 'string' ? r.image_url.trim() : '';
+          if (rListingId && rImg && !rowImageByListingId.has(rListingId)) {
+            rowImageByListingId.set(rListingId, rImg);
+          }
+        });
+
         // Parse items if stored as JSON/array on row, or build from rows
         let items: OrderItem[] = [];
         if (first.items) {
@@ -645,22 +747,52 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
             itemBought: r.item_bought || 'Item',
             itemPrice: Number(r.item_price) || Number(r.price) || 0,
             quantity: Number(r.quantity) || 1,
-            imageUrl: r.image_url || r.imageUrl,
+            imageUrl: (typeof r.image_url === 'string' && r.image_url.trim()) || primaryOrderImageUrl || undefined,
             size: r.item_size || r.size || 'Standard',
             sellerName: r.seller_name,
             sellerId: r.seller_id,
           }));
+        } else {
+          // Ensure each item's image comes from `orders.image_url` (or durable snapshot) rather than stale deleted listing-images URLs
+          items = items.map((it, idx) => {
+            const matchedRowImg = it.listingId ? rowImageByListingId.get(String(it.listingId).trim()) : undefined;
+            const existingImg = typeof it.imageUrl === 'string' ? it.imageUrl.trim() : '';
+            const isDurableOrderImg = existingImg.includes('/order-images/');
+
+            let resolvedImg = existingImg;
+            if (items.length === 1 && primaryOrderImageUrl) {
+              resolvedImg = primaryOrderImageUrl;
+            } else if (matchedRowImg) {
+              resolvedImg = matchedRowImg;
+            } else if (!isDurableOrderImg && idx === 0 && primaryOrderImageUrl) {
+              resolvedImg = primaryOrderImageUrl;
+            } else if (!resolvedImg && primaryOrderImageUrl) {
+              resolvedImg = primaryOrderImageUrl;
+            }
+
+            return {
+              ...it,
+              imageUrl: resolvedImg || undefined,
+            };
+          });
         }
 
-        // Collect images from items or row
+        // Build order images strictly from `orders.image_url` (and per-item snapshots for multi-item orders)
         let images: string[] = [];
-        if (first.images && Array.isArray(first.images)) {
-          images = first.images.filter(Boolean);
+        if (items.length <= 1 && primaryOrderImageUrl) {
+          images = [primaryOrderImageUrl];
         } else {
-          images = items.map((i) => i.imageUrl).filter((img): img is string => !!img);
-        }
-        if (first.image_url && !images.includes(first.image_url)) {
-          images.unshift(first.image_url);
+          const collected = new Set<string>();
+          rowImageUrls.forEach((url) => collected.add(url));
+          items.forEach((it) => {
+            if (it.imageUrl && it.imageUrl.trim()) {
+              collected.add(it.imageUrl.trim());
+            }
+          });
+          if (collected.size === 0 && Array.isArray(first.images)) {
+            first.images.filter(Boolean).forEach((img: string) => collected.add(img));
+          }
+          images = Array.from(collected);
         }
 
         const totalPrice = rows.reduce(
@@ -708,79 +840,12 @@ export async function getUserOrders(userEmail?: string, buyerId?: string): Promi
           trackingNumber: first.tracking_number || orderNum.replace('PIN-', 'PIN-TRK-'),
           latestUpdate: first.latest_update || 'Order confirmed and being prepared',
           latestUpdateTime: first.latest_update_time || first.created_at || new Date().toISOString(),
-          imageUrl: images[0] || first.image_url,
+          imageUrl: primaryOrderImageUrl || images[0] || undefined,
           images,
           items,
           created_at: first.created_at,
         });
       });
-
-      // Enrich orders with real listing images from `listings` table if missing or fallback
-      const listingIdsToFetch = Array.from(
-        new Set(
-          parsedSupabaseOrders
-            .flatMap((o) => [o.listingId, ...(o.items || []).map((i) => i.listingId)])
-            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-        )
-      );
-
-      if (listingIdsToFetch.length > 0) {
-        try {
-          const { data: listingsData } = await supabase
-            .from('listings')
-            .select('*')
-            .in('id', listingIdsToFetch);
-
-          if (listingsData && listingsData.length > 0) {
-            const listingImageMap = new Map<string, string>();
-            listingsData.forEach((row: any) => {
-              const directCandidate =
-                row.image_url ||
-                row.imageUrl ||
-                row.image ||
-                row.photo ||
-                row.picture ||
-                row.thumbnail ||
-                row.img ||
-                row.product_image;
-              let img = typeof directCandidate === 'string' && directCandidate.trim() ? directCandidate.trim() : '';
-              if (!img && Array.isArray(row.images) && row.images.length > 0) {
-                img = row.images[0];
-              }
-              if (!img && Array.isArray(row.additional_images) && row.additional_images.length > 0) {
-                img = row.additional_images[0];
-              }
-              if (img) {
-                listingImageMap.set(row.id, img);
-              }
-            });
-
-            parsedSupabaseOrders.forEach((o) => {
-              const matchedImg = (o.listingId && listingImageMap.get(o.listingId)) ||
-                (o.items && o.items.find((i) => i.listingId && listingImageMap.has(i.listingId))
-                  ? listingImageMap.get(o.items.find((i) => i.listingId && listingImageMap.has(i.listingId))!.listingId!)
-                  : null);
-
-              if (matchedImg) {
-                if (!o.imageUrl) o.imageUrl = matchedImg;
-                if (!o.images || o.images.length === 0) o.images = [matchedImg];
-              }
-
-              if (o.items && o.items.length > 0) {
-                o.items.forEach((item) => {
-                  if (item.listingId && listingImageMap.has(item.listingId)) {
-                    const lImg = listingImageMap.get(item.listingId)!;
-                    if (!item.imageUrl) item.imageUrl = lImg;
-                    if (!o.imageUrl) o.imageUrl = lImg;
-                  }
-                });
-              }
-            });
-          }
-        } catch (enrichErr) {
-          console.warn('Orders image enrichment notice:', enrichErr);
-        }
-      }
 
       // Merge with local orders, avoiding duplicate orderNumbers
       const seenNumbers = new Set(parsedSupabaseOrders.map((o) => o.orderNumber));
@@ -834,4 +899,122 @@ export async function updateOrderStatus(orderId: string, newStatus: string): Pro
     console.warn('[Supabase Orders] updateOrderStatus error:', err);
     return false;
   }
+}
+
+export interface AvailableListingsSnapshot {
+  ids: Set<string>;
+  titles: Set<string>;
+  titlesById: Record<string, string>;
+  loaded: boolean;
+}
+
+export async function fetchAvailableListingsFromSupabase(): Promise<AvailableListingsSnapshot> {
+  const ids = new Set<string>();
+  const titles = new Set<string>();
+  const titlesById: Record<string, string> = {};
+
+  try {
+    const pageSize = 1000;
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('listings')
+        .select('id, title, status')
+        .range(from, from + pageSize - 1);
+
+      if (error || !Array.isArray(data)) {
+        return { ids, titles, titlesById, loaded: false };
+      }
+
+      for (const row of data as Array<{ id?: string | null; title?: string | null; status?: string | null }>) {
+        const statusStr = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+        if (statusStr === 'deleted' || statusStr === 'rejected' || statusStr === 'archived') {
+          continue;
+        }
+        const rawId = row.id != null ? String(row.id).trim() : '';
+        const rawTitle = typeof row.title === 'string' ? row.title.trim() : '';
+        if (rawId) {
+          ids.add(rawId.toLowerCase());
+          if (rawTitle) {
+            titlesById[rawId] = rawTitle;
+          }
+        }
+        if (rawTitle) {
+          titles.add(rawTitle.toLowerCase());
+        }
+      }
+
+      if (data.length < pageSize) {
+        break;
+      }
+      from += pageSize;
+    }
+
+    return { ids, titles, titlesById, loaded: true };
+  } catch {
+    return { ids, titles, titlesById, loaded: false };
+  }
+}
+
+export function isListingAvailableInSnapshot(
+  snapshot: AvailableListingsSnapshot,
+  listingId?: string | null,
+  fallbackTitle?: string | null
+): boolean {
+  if (!snapshot.loaded) return true;
+  const cleanId = listingId != null ? String(listingId).trim().toLowerCase() : '';
+  if (cleanId) {
+    return snapshot.ids.has(cleanId);
+  }
+  const cleanTitle = fallbackTitle != null ? String(fallbackTitle).trim().toLowerCase() : '';
+  if (cleanTitle && cleanTitle !== 'item') {
+    return snapshot.titles.has(cleanTitle);
+  }
+  return false;
+}
+
+export function filterOrdersByAvailableListings(
+  orders: OrderRecord[],
+  snapshot: AvailableListingsSnapshot
+): OrderRecord[] {
+  if (!snapshot.loaded) return orders;
+
+  const filtered: OrderRecord[] = [];
+  for (const order of orders) {
+    if (order.items && order.items.length > 0) {
+      const availableItems = order.items.filter((it) =>
+        isListingAvailableInSnapshot(snapshot, it.listingId || order.listingId, it.itemBought || order.itemBought)
+      );
+      if (availableItems.length === 0) {
+        continue;
+      }
+      if (availableItems.length === order.items.length) {
+        filtered.push(order);
+      } else {
+        const availableImages = Array.from(
+          new Set(
+            availableItems
+              .map((it) => (typeof it.imageUrl === 'string' ? it.imageUrl.trim() : ''))
+              .filter(Boolean)
+          )
+        );
+        const summaryTitle =
+          availableItems.length === 1
+            ? availableItems[0].itemBought
+            : `${availableItems[0].itemBought} + ${availableItems.length - 1} more`;
+        filtered.push({
+          ...order,
+          listingId: availableItems[0].listingId || order.listingId,
+          itemBought: summaryTitle,
+          items: availableItems,
+          imageUrl: availableImages[0] || order.imageUrl,
+          images: availableImages.length > 0 ? availableImages : order.images,
+        });
+      }
+    } else if (isListingAvailableInSnapshot(snapshot, order.listingId, order.itemBought)) {
+      filtered.push(order);
+    }
+  }
+  return filtered;
 }

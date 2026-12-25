@@ -74,6 +74,8 @@ export interface SupabaseListingRow {
   // Marketplace detail fields
   sold_by?: string | null;
   delivery_estimation?: string | null;
+  delivery_and_returns?: string | null;
+  about_this_brand?: string | null;
   in_stock?: boolean | string | number | null;
   warranty?: boolean | string | number | null;
   returns?: boolean | string | number | null;
@@ -96,7 +98,89 @@ export interface SupabaseListingRow {
   is_sale?: boolean | string | number | null;
   item_size?: string | null;
   shoe_size?: string | null;
+  s_size?: string | boolean | null;
+  m_size?: string | boolean | null;
+  l_size?: string | boolean | null;
+  x_size?: string | boolean | null;
+  xl_size?: string | boolean | null;
+  accessories?: string | boolean | null;
+  just_dropped?: string | boolean | null;
+  items_you_might_like?: string | string[] | null;
   [key: string]: unknown;
+}
+
+function isSizeMarkedAvailable(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return true;
+  if (typeof raw === 'boolean') return raw;
+  const val = String(raw).toLowerCase().trim();
+  if (!val) return true;
+  if (
+    val === 'not available' ||
+    val === 'unavailable' ||
+    val === 'not_available' ||
+    val === 'out of stock' ||
+    val === 'out_of_stock' ||
+    val === 'no' ||
+    val === 'false' ||
+    val === '0' ||
+    val.startsWith('not ')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function parseRelatedListingIds(raw: unknown): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .flatMap((val) => parseRelatedListingIds(String(val ?? '')))
+      .filter(Boolean);
+  }
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  // Support JSON array strings e.g. ["Listing 2", "Listing 3"]
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .flatMap((val) => parseRelatedListingIds(String(val ?? '')))
+          .filter(Boolean);
+      }
+    } catch {
+      // Fall through to delimiter split
+    }
+  }
+
+  // Support Postgres array literal strings e.g. {"Listing 2","Listing 3"}
+  const unwrapped =
+    trimmed.startsWith('{') && trimmed.endsWith('}')
+      ? trimmed.slice(1, -1)
+      : trimmed;
+
+  const primaryTokens = unwrapped
+    .split(/[,;\n|&/]+/)
+    .map((part) => part.trim().replace(/^["']+|["']+$/g, '').trim())
+    .filter(Boolean);
+
+  // Also handle multiple space-separated IDs like "Listing 2 Listing 3 Listing 4"
+  const result: string[] = [];
+  for (const token of primaryTokens) {
+    const subTokens = token
+      .split(/(?=\blisting\s+)/i)
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    if (subTokens.length > 1) {
+      result.push(...subTokens);
+    } else {
+      result.push(token.replace(/\s+/g, ' '));
+    }
+  }
+
+  return result;
 }
 
 // Safe public listing fields (omits massive verification_video base64 so queries complete in <150ms)
@@ -213,6 +297,26 @@ export function mapRowToFurnitureItem(row: SupabaseListingRow): FurnitureItem {
     // Marketplace fields
     soldBy: row.sold_by || row.seller_name || 'PinIn Verified Seller',
     deliveryEstimation: row.delivery_estimation || '2 to 5 days',
+    deliveryAndReturns: (() => {
+      const raw =
+        row.delivery_and_returns ??
+        (row as any).delivery_returns ??
+        (row as any).deliveryAndReturns ??
+        (row as any)['delivery & returns'] ??
+        (row as any)['Delivery & returns'] ??
+        (row as any)['Delivery & Returns'];
+      return raw !== undefined && raw !== null ? String(raw) : '';
+    })(),
+    aboutThisBrand: (() => {
+      const raw =
+        row.about_this_brand ??
+        (row as any).about_brand ??
+        (row as any).aboutThisBrand ??
+        (row as any)['about this brand'] ??
+        (row as any)['About this brand'] ??
+        (row as any)['About This Brand'];
+      return raw !== undefined && raw !== null ? String(raw) : '';
+    })(),
     inStock:
       row.in_stock === undefined ||
       row.in_stock === null ||
@@ -250,6 +354,9 @@ export function mapRowToFurnitureItem(row: SupabaseListingRow): FurnitureItem {
     })(),
     trendingTag: row.trending_tag || row.trending_items || (row as any).trending || undefined,
     whatYouMightLike: row.what_you_might_like || (row as any).whatYouMightLike || undefined,
+    itemsYouMightLike: parseRelatedListingIds(
+      row.items_you_might_like ?? (row as any).itemsYouMightLike
+    ),
     electronics: row.electronics ? String(row.electronics).trim() : (row as any).electronics ? String((row as any).electronics).trim() : undefined,
     categoryOrder: typeof row.category_order === 'number'
       ? row.category_order
@@ -293,6 +400,27 @@ export function mapRowToFurnitureItem(row: SupabaseListingRow): FurnitureItem {
       (row.sale_price !== undefined && row.sale_price !== null && Number(row.sale_price) > 0),
     itemSize: row.item_size ? String(row.item_size).trim() : (row as any).itemSize || (row as any).size || undefined,
     shoeSize: row.shoe_size ? String(row.shoe_size).trim() : (row as any).shoeSize || (row as any).shoe_sizes || undefined,
+    sizeAvailability: {
+      S: isSizeMarkedAvailable(row.s_size ?? (row as any)['S size'] ?? (row as any)['s size']),
+      M: isSizeMarkedAvailable(row.m_size ?? (row as any)['M size'] ?? (row as any)['m size']),
+      L: isSizeMarkedAvailable(row.l_size ?? (row as any)['L size'] ?? (row as any)['l size']),
+      X: isSizeMarkedAvailable(row.x_size ?? (row as any)['X size'] ?? (row as any)['x size']),
+      XL: isSizeMarkedAvailable(row.xl_size ?? (row as any)['XL size'] ?? (row as any)['xl size']),
+    },
+    isAccessory:
+      row.accessories === true ||
+      String(row.accessories ?? (row as any).Accessories ?? '').toLowerCase().trim() === 'yes' ||
+      String(row.accessories ?? (row as any).Accessories ?? '').toLowerCase().trim() === 'true',
+    justDropped: (() => {
+      const raw =
+        row.just_dropped ??
+        (row as any)['Just dropped'] ??
+        (row as any)['just dropped'] ??
+        (row as any).justDropped;
+      if (raw === true) return true;
+      const val = String(raw ?? '').toLowerCase().trim();
+      return val === 'yes' || val === 'true';
+    })(),
     stockType: (row as any).stock_type
       ? String((row as any).stock_type).trim().toLowerCase()
       : (row as any).stockType
@@ -578,7 +706,7 @@ export async function fetchAllListings(forceRefresh: boolean = false): Promise<F
       }
     }
 
-    // Map approved listings with thumbnails from Supabase Storage bucket 'listing-images'/{id}
+    // Map approved listings with naturally sorted images (image 1 as cover) from 'listing-images'/{id}
     const approvedListings = await Promise.all(
       listingRows
         .filter(
@@ -586,22 +714,37 @@ export async function fetchAllListings(forceRefresh: boolean = false): Promise<F
         )
         .map(async (row) => {
           const item = mapRowToFurnitureItem(row);
-          const thumb = await getListingThumbnailFromStorage(row.id);
-          item.imageUrl = thumb;
-          item.images = [thumb];
+          const allImgs = await getListingAllImagesFromStorage(row.id);
+          item.imageUrl = allImgs[0] || BLANK_WHITE_IMAGE;
+          item.images = allImgs;
           return item;
         })
     );
 
-    // 1. Remove hardcoded furniture filter - fetch all products
-    const inStockProducts = productRows
-      .filter(
-        (prod) => !deleted.has(String(prod.id))
-      )
-      .map(mapProductRowToFurnitureItem);
+    // 1. Remove hardcoded furniture filter - fetch all products and apply sorted storage images if present
+    const inStockProducts = await Promise.all(
+      productRows
+        .filter((prod) => !deleted.has(String(prod.id)))
+        .map(async (prod) => {
+          const item = mapProductRowToFurnitureItem(prod);
+          const allImgs = await getListingAllImagesFromStorage(prod.id);
+          if (allImgs.length > 0 && allImgs[0] !== BLANK_WHITE_IMAGE) {
+            item.imageUrl = allImgs[0];
+            item.images = allImgs;
+          }
+          return item;
+        })
+    );
 
-    // Combine both: listings alongside products
-    const combined = [...approvedListings, ...inStockProducts];
+    // Combine both: listings alongside products, deduplicated by id (keeping first occurrence)
+    const dedupMap = new Map<string, FurnitureItem>();
+    for (const item of [...approvedListings, ...inStockProducts]) {
+      const key = String(item.id);
+      if (!dedupMap.has(key)) {
+        dedupMap.set(key, item);
+      }
+    }
+    const combined = Array.from(dedupMap.values());
 
     if (combined.length > 0) {
       setLocalListings(combined);
@@ -617,7 +760,13 @@ export async function fetchAllListings(forceRefresh: boolean = false): Promise<F
 
   // 2. Fallback to local cache if network/Supabase call fails
   const localListings = getLocalListings();
-  const valid = localListings.filter((l) => isListingRowApproved(l) && !MOCK_ITEM_IDS.has(l.id) && !deleted.has(l.id));
+  const seenLocal = new Set<string>();
+  const valid = localListings.filter((l) => {
+    const key = String(l.id);
+    if (seenLocal.has(key)) return false;
+    seenLocal.add(key);
+    return isListingRowApproved(l) && !MOCK_ITEM_IDS.has(l.id) && !deleted.has(l.id);
+  });
   return valid;
 }
 
@@ -689,16 +838,35 @@ export async function fetchListingById(itemId: string): Promise<FurnitureItem | 
     if (local) return local;
   }
 
+  const trimmedId = itemId.trim();
+
   try {
     // Check both listings and products tables concurrently
     const [listingRes, productRes] = await Promise.allSettled([
-      supabase.from('listings').select('*').eq('id', itemId).maybeSingle(),
-      supabase.from('products').select('*').eq('id', itemId).gt('stock_quantity', 0).maybeSingle(),
+      supabase.from('listings').select('*').eq('id', trimmedId).maybeSingle(),
+      supabase.from('products').select('*').eq('id', trimmedId).gt('stock_quantity', 0).maybeSingle(),
     ]);
 
     if (listingRes.status === 'fulfilled' && !listingRes.value.error && listingRes.value.data) {
       const item = mapRowToFurnitureItem(listingRes.value.data as SupabaseListingRow);
       // Fetch all images from Supabase Storage bucket 'listing-images' folder = listing.id
+      const allImgs = await getListingAllImagesFromStorage(item.id);
+      item.imageUrl = allImgs[0] || BLANK_WHITE_IMAGE;
+      item.images = allImgs;
+      item.additionalImages = allImgs.slice(1);
+      return item;
+    }
+
+    // Case-insensitive fallback for listings (e.g. "listing 3" matching "Listing 3")
+    const ilikeRes = await supabase
+      .from('listings')
+      .select('*')
+      .ilike('id', trimmedId)
+      .limit(1)
+      .maybeSingle();
+
+    if (!ilikeRes.error && ilikeRes.data) {
+      const item = mapRowToFurnitureItem(ilikeRes.data as SupabaseListingRow);
       const allImgs = await getListingAllImagesFromStorage(item.id);
       item.imageUrl = allImgs[0] || BLANK_WHITE_IMAGE;
       item.images = allImgs;
@@ -719,7 +887,10 @@ export async function fetchListingById(itemId: string): Promise<FurnitureItem | 
   // Fallback to local listings or cached user listings
   try {
     const local = getLocalListings();
-    const foundLocal = local.find((l) => l.id === itemId);
+    const targetLower = trimmedId.toLowerCase();
+    const foundLocal = local.find(
+      (l) => l.id === trimmedId || String(l.id).trim().toLowerCase() === targetLower
+    );
     if (foundLocal) {
       return foundLocal;
     }

@@ -79,8 +79,27 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Helper to get up to 4 images for an order
+  // Helper to get up to 4 images for an order, loading directly from `orders.image_url` first
   const getOrderImages = (order: OrderRecord): string[] => {
+    const primaryOrderImg =
+      order.imageUrl && !failedImages[order.imageUrl] ? order.imageUrl : null;
+
+    if (order.items && order.items.length > 1) {
+      const collected: string[] = [];
+      const addUnique = (url?: string | null) => {
+        if (url && !failedImages[url] && !collected.includes(url)) {
+          collected.push(url);
+        }
+      };
+      addUnique(primaryOrderImg);
+      order.items.forEach((i) => addUnique(i.imageUrl));
+      if (collected.length > 0) return collected.slice(0, 4);
+    }
+
+    if (primaryOrderImg) {
+      return [primaryOrderImg];
+    }
+
     if (order.images && order.images.length > 0) {
       const valid = order.images.filter((img) => img && !failedImages[img]);
       if (valid.length > 0) return valid.slice(0, 4);
@@ -92,9 +111,6 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
       if (extracted.length > 0) {
         return extracted.slice(0, 4);
       }
-    }
-    if (order.imageUrl && !failedImages[order.imageUrl]) {
-      return [order.imageUrl];
     }
     return [];
   };
@@ -292,12 +308,18 @@ export const InvoicesFlowModal: React.FC<InvoicesFlowModalProps> = ({
                 {/* 3: Place the app icon (small icon from Supabase business_info) */}
                 <div className="flex items-center gap-2">
                   <img
+                    key={businessInfo.app_icon_url || 'default-app-icon'}
                     src={businessInfo.app_icon_url || '/PinIn_app_icon_cfebe3e1.png'}
                     alt="PinIn Icon"
                     className="w-9 h-9 object-contain rounded-lg border border-gray-200 bg-white p-0.5"
                     onError={(e) => {
-                      // Fallback to text badge if custom image URL fails
-                      (e.currentTarget as HTMLElement).style.display = 'none';
+                      const img = e.currentTarget as HTMLImageElement;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = 'true';
+                        img.src = '/PinIn_app_icon_cfebe3e1.png';
+                      } else {
+                        img.style.display = 'none';
+                      }
                     }}
                   />
                   <span className="font-extrabold text-base tracking-tight text-gray-900">

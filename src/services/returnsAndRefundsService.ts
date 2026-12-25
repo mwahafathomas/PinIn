@@ -1,4 +1,6 @@
 import { supabase } from '../supabaseClient';
+import { getUserScopedKey } from '../utils/userStorage';
+import { updateLocalOrderStatus } from './ordersService';
 
 export interface ReturnRequest {
   id: string;
@@ -27,12 +29,14 @@ export interface RefundRecord {
   created_at?: string;
 }
 
-const LOCAL_RETURNS_KEY = 'pinin_local_returns_requests_v1';
-const LOCAL_REFUNDS_KEY = 'pinin_local_refunds_v1';
+const LOCAL_RETURNS_BASE_KEY = 'pinin_local_returns_requests_v2';
+const LOCAL_REFUNDS_BASE_KEY = 'pinin_local_refunds_v2';
 
-export function getLocalReturns(): ReturnRequest[] {
+export function getLocalReturns(explicitUserKey?: string | null): ReturnRequest[] {
   try {
-    const raw = localStorage.getItem(LOCAL_RETURNS_KEY);
+    const key = getUserScopedKey(LOCAL_RETURNS_BASE_KEY, explicitUserKey);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -41,14 +45,18 @@ export function getLocalReturns(): ReturnRequest[] {
 
 export function saveLocalReturn(req: ReturnRequest) {
   try {
-    const existing = getLocalReturns();
-    localStorage.setItem(LOCAL_RETURNS_KEY, JSON.stringify([req, ...existing.filter((r) => r.id !== req.id)]));
+    const key = getUserScopedKey(LOCAL_RETURNS_BASE_KEY, req.userEmail);
+    if (!key) return;
+    const existing = getLocalReturns(req.userEmail);
+    localStorage.setItem(key, JSON.stringify([req, ...existing.filter((r) => r.id !== req.id)]));
   } catch {}
 }
 
-export function getLocalRefunds(): RefundRecord[] {
+export function getLocalRefunds(explicitUserKey?: string | null): RefundRecord[] {
   try {
-    const raw = localStorage.getItem(LOCAL_REFUNDS_KEY);
+    const key = getUserScopedKey(LOCAL_REFUNDS_BASE_KEY, explicitUserKey);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -57,8 +65,10 @@ export function getLocalRefunds(): RefundRecord[] {
 
 export function saveLocalRefund(ref: RefundRecord) {
   try {
-    const existing = getLocalRefunds();
-    localStorage.setItem(LOCAL_REFUNDS_KEY, JSON.stringify([ref, ...existing.filter((r) => r.id !== ref.id)]));
+    const key = getUserScopedKey(LOCAL_REFUNDS_BASE_KEY, ref.userEmail);
+    if (!key) return;
+    const existing = getLocalRefunds(ref.userEmail);
+    localStorage.setItem(key, JSON.stringify([ref, ...existing.filter((r) => r.id !== ref.id)]));
   } catch {}
 }
 
@@ -241,16 +251,19 @@ export async function submitReturnRequest(data: {
  * Fetch refunds for a user from Supabase `refunds_history` and `refunds` table
  */
 export async function fetchRefundsHistory(userEmail?: string): Promise<RefundRecord[]> {
-  const local = getLocalRefunds();
+  if (!userEmail || !userEmail.trim()) {
+    return [];
+  }
+  const cleanEmail = userEmail.trim().toLowerCase();
 
   try {
     // 1. First check `refunds_history` table
-    let historyQuery = supabase.from('refunds_history').select('*').order('created_at', { ascending: false });
-    if (userEmail && userEmail.trim()) {
-      historyQuery = historyQuery.ilike('user_email', userEmail.trim().toLowerCase());
-    }
+    const { data: historyData, error: historyErr } = await supabase
+      .from('refunds_history')
+      .select('*')
+      .ilike('user_email', cleanEmail)
+      .order('created_at', { ascending: false });
 
-    const { data: historyData, error: historyErr } = await historyQuery;
     if (!historyErr && Array.isArray(historyData) && historyData.length > 0) {
       return historyData.map((row: any) => ({
         id: String(row.id),
@@ -270,22 +283,28 @@ export async function fetchRefundsHistory(userEmail?: string): Promise<RefundRec
   }
 
   // 2. Fallback to `refunds` table
-  return fetchUserRefunds(userEmail);
+  return fetchUserRefunds(cleanEmail);
 }
 
 /**
  * Fetch refunds for a user from Supabase `refunds` table
  */
 export async function fetchUserRefunds(userEmail?: string): Promise<RefundRecord[]> {
-  const local = getLocalRefunds();
+  if (!userEmail || !userEmail.trim()) {
+    return [];
+  }
+  const cleanEmail = userEmail.trim().toLowerCase();
+  const local = getLocalRefunds(cleanEmail).filter(
+    (r) => (r.userEmail || '').trim().toLowerCase() === cleanEmail
+  );
 
   try {
-    let query = supabase.from('refunds').select('*').order('created_at', { ascending: false });
-    if (userEmail && userEmail.trim()) {
-      query = query.ilike('user_email', userEmail.trim().toLowerCase());
-    }
+    const { data, error } = await supabase
+      .from('refunds')
+      .select('*')
+      .ilike('user_email', cleanEmail)
+      .order('created_at', { ascending: false });
 
-    const { data, error } = await query;
     if (!error && Array.isArray(data) && data.length > 0) {
       return data.map((row: any) => ({
         id: String(row.id),
@@ -417,6 +436,14 @@ export async function submitOrderRefundRequest(order: {
       .eq('id', order.id);
 
     try {
+      await supabase.functions.invoke('send-order-email', {
+        body: { order_id: order.id, type: 'cancel' }
+      });
+    } catch (e) {
+      console.error('Cancel email failed', e);
+    }
+
+    try {
       console.log('Sending refund email for order', order.id);
       const { data: emailData, error: emailError } = await supabase.functions.invoke('send-order-email', {
         body: { order_id: order.id, type: 'refund' }
@@ -427,21 +454,14 @@ export async function submitOrderRefundRequest(order: {
     }
   } catch {}
 
-  // 4. Update order in localStorage
-  try {
-    const raw = localStorage.getItem('pinin_orders_history_v1');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const updated = parsed.map((o: any) =>
-          o.id === order.id || o.orderNumber === order.orderNumber
-            ? { ...o, status: 'Cancelled', deliveryStatus: 'Cancelled', latestUpdate: 'Order cancelled and refund requested' }
-            : o
-        );
-        localStorage.setItem('pinin_orders_history_v1', JSON.stringify(updated));
-      }
-    }
-  } catch {}
+  // 4. Update order in user-scoped localStorage
+  const cancelledUpdates = {
+    status: 'Cancelled',
+    deliveryStatus: 'Cancelled',
+    latestUpdate: 'Order cancelled and refund requested',
+  };
+  updateLocalOrderStatus(order.id, order.orderNumber, cancelledUpdates);
+  updateLocalOrderStatus(order.id, order.orderNumber, cancelledUpdates, email);
 
   return { success: true };
 }

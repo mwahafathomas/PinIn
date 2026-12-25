@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,18 +18,50 @@ import {
   Star,
   Info,
   AlertCircle,
+  ThumbsUp,
 } from 'lucide-react';
 import { FurnitureItem, UserAccount } from '../types/furniture';
 import { getOptimizedImageUrl, BLANK_IMAGE, BLANK_WHITE_IMAGE } from '../utils/imageOptimizer';
 import { addToCart, getCartItems } from '../services/cartService';
 import { isListingInStock, getListingAvailableDate } from '../services/listingStockService';
+import { fetchListingById } from '../services/listingsService';
+import {
+  ProductReview,
+  calculateBayesianRating,
+  fetchVisibleListingReviews,
+  shouldShowOnListingPage,
+  toggleReviewHelpful,
+} from '../services/reviewsService';
 import { Share as NativeShare } from '@capacitor/share';
 import { supabase } from '../supabaseClient';
+import { getListingAllImagesFromStorage } from '../services/storageService';
 import { PhotoViewerModal } from './PhotoViewerModal';
+import { ListingReviewsModal, StarRatingDisplay } from './ListingReviewsModal';
+import { ReportReviewModal } from './ReportReviewModal';
+import { FurnitureCard } from './FurnitureCard';
 import { registerBackHandler } from '../utils/backNavigation';
 
 const CLOTHING_SIZES = ['S', 'M', 'L', 'X', 'XL'] as const;
 const SHOE_SIZES = ['3', '4', '5', '6', '7', '8', '9'] as const;
+
+interface SizeChartRow {
+  id?: string | number;
+  listing_id?: string | null;
+  label_size: string;
+  uk: string;
+  waist: string;
+  hips: string;
+  height: string;
+  display_order?: number;
+}
+
+const DEFAULT_SIZE_CHART_ROWS: SizeChartRow[] = [
+  { label_size: 'S', uk: '31', waist: '78-82', hips: '94-98', height: '170-175', display_order: 1 },
+  { label_size: 'M', uk: '32', waist: '82-86', hips: '98-102', height: '175-180', display_order: 2 },
+  { label_size: 'L', uk: '34', waist: '86-91', hips: '102-107', height: '180-185', display_order: 3 },
+  { label_size: 'XL', uk: '36', waist: '91-96', hips: '107-112', height: '185-190', display_order: 4 },
+  { label_size: 'XXL', uk: '38', waist: '96-102', hips: '112-118', height: '185-190', display_order: 5 },
+];
 
 function parseShoeSizeOptions(rawShoeSize?: string): string[] {
   const defaultSizes = [...SHOE_SIZES];
@@ -56,6 +89,9 @@ interface ListingDetailPageProps {
   onOpenCart?: () => void;
   user?: UserAccount;
   onOpenAuth?: (mode?: 'signin' | 'register') => void;
+  allListings?: FurnitureItem[];
+  savedItemIds?: string[];
+  onSelectItem?: (item: FurnitureItem) => void;
   // Deprecated props kept optional for backwards compatibility
   onSendMessageToSeller?: (item: FurnitureItem, message: string) => void;
   onOpenUserProfile?: (userId: string, initialData?: any) => void;
@@ -101,11 +137,17 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
   onOpenCart,
   user,
   onOpenAuth,
+  allListings = [],
+  savedItemIds = [],
+  onSelectItem,
 }) => {
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
   const [failedThumbnails, setFailedThumbnails] = useState<Record<number, boolean>>({});
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isDeliveryReturnsOpen, setIsDeliveryReturnsOpen] = useState(false);
+  const [isAboutBrandOpen, setIsAboutBrandOpen] = useState(false);
+  const [isSizeChartOpen, setIsSizeChartOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState("description doesn't match product");
   const [otherDetails, setOtherDetails] = useState('');
@@ -114,8 +156,119 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
   const [feedbackToast, setFeedbackToast] = useState<{ message: string; type: 'success' | 'warning' } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [listingImages, setListingImages] = useState<string[]>([BLANK_WHITE_IMAGE]);
+  const [fetchedRelatedById, setFetchedRelatedById] = useState<Record<string, FurnitureItem>>({});
+  const [deliveryReturnsTableText, setDeliveryReturnsTableText] = useState<string>('');
+  const [sizeChartRows, setSizeChartRows] = useState<SizeChartRow[]>(DEFAULT_SIZE_CHART_ROWS);
+  const [listingReviews, setListingReviews] = useState<ProductReview[]>([]);
+  const [isLoadingReviews, setIsLoadingReviews] = useState(false);
+  const [isAllReviewsOpen, setIsAllReviewsOpen] = useState(false);
+  const [helpfulPendingIds, setHelpfulPendingIds] = useState<Record<string, boolean>>({});
+  const [openListingReviewMenuId, setOpenListingReviewMenuId] = useState<string | null>(null);
+  const [activeReportReview, setActiveReportReview] = useState<ProductReview | null>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const pushedDeliveryHistoryRef = useRef(false);
+  const pushedAboutBrandHistoryRef = useRef(false);
+  const pushedSizeChartHistoryRef = useRef(false);
+  const pushedReportReviewHistoryRef = useRef(false);
 
-  // Load ALL files from Supabase Storage bucket "listing-images" folder = listing.id
+  const openDeliveryReturnsPage = () => {
+    setIsDeliveryReturnsOpen(true);
+    try {
+      window.history.pushState(
+        { ...(window.history.state || {}), pininDeliveryReturns: true },
+        '',
+        window.location.href
+      );
+      pushedDeliveryHistoryRef.current = true;
+    } catch {
+      pushedDeliveryHistoryRef.current = false;
+    }
+  };
+
+  const closeDeliveryReturnsPage = () => {
+    setIsDeliveryReturnsOpen(false);
+    if (pushedDeliveryHistoryRef.current) {
+      pushedDeliveryHistoryRef.current = false;
+      try {
+        window.history.back();
+      } catch {}
+    }
+  };
+
+  const openAboutBrandPage = () => {
+    setIsAboutBrandOpen(true);
+    try {
+      window.history.pushState(
+        { ...(window.history.state || {}), pininAboutBrand: true },
+        '',
+        window.location.href
+      );
+      pushedAboutBrandHistoryRef.current = true;
+    } catch {
+      pushedAboutBrandHistoryRef.current = false;
+    }
+  };
+
+  const closeAboutBrandPage = () => {
+    setIsAboutBrandOpen(false);
+    if (pushedAboutBrandHistoryRef.current) {
+      pushedAboutBrandHistoryRef.current = false;
+      try {
+        window.history.back();
+      } catch {}
+    }
+  };
+
+  const openSizeChartPage = () => {
+    setIsSizeChartOpen(true);
+    try {
+      window.history.pushState(
+        { ...(window.history.state || {}), pininSizeChart: true },
+        '',
+        window.location.href
+      );
+      pushedSizeChartHistoryRef.current = true;
+    } catch {
+      pushedSizeChartHistoryRef.current = false;
+    }
+  };
+
+  const closeSizeChartPage = () => {
+    setIsSizeChartOpen(false);
+    if (pushedSizeChartHistoryRef.current) {
+      pushedSizeChartHistoryRef.current = false;
+      try {
+        window.history.back();
+      } catch {}
+    }
+  };
+
+  const openListingReportReviewPage = (review: ProductReview) => {
+    setOpenListingReviewMenuId(null);
+    setActiveReportReview(review);
+    try {
+      window.history.pushState(
+        { ...(window.history.state || {}), pininListingReportReview: true },
+        '',
+        window.location.href
+      );
+      pushedReportReviewHistoryRef.current = true;
+    } catch {
+      pushedReportReviewHistoryRef.current = false;
+    }
+  };
+
+  const closeListingReportReviewPage = () => {
+    setActiveReportReview(null);
+    if (pushedReportReviewHistoryRef.current) {
+      pushedReportReviewHistoryRef.current = false;
+      try {
+        window.history.back();
+      } catch {}
+    }
+  };
+
+  // Load ALL images from Supabase Storage bucket "listing-images" (folder OR direct file matching listing.id)
   useEffect(() => {
     if (!item?.id || !isOpen) return;
     const id = item.id.toString();
@@ -123,20 +276,8 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
 
     const fetchListingImages = async () => {
       try {
-        const { data: files, error } = await supabase.storage.from('listing-images').list(id);
+        const imageUrls = await getListingAllImagesFromStorage(id);
         if (!isMounted) return;
-        if (error || !files || files.length === 0) {
-          setListingImages([BLANK_WHITE_IMAGE]);
-          return;
-        }
-        const validFiles = files.filter((f) => !f.name.startsWith('.'));
-        if (validFiles.length === 0) {
-          setListingImages([BLANK_WHITE_IMAGE]);
-          return;
-        }
-        const imageUrls = validFiles.map(
-          (f) => supabase.storage.from('listing-images').getPublicUrl(`${id}/${f.name}`).data.publicUrl
-        );
         setListingImages(imageUrls.length > 0 ? imageUrls : [BLANK_WHITE_IMAGE]);
       } catch {
         if (isMounted) setListingImages([BLANK_WHITE_IMAGE]);
@@ -150,14 +291,379 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
   }, [isOpen, item?.id]);
 
   useEffect(() => {
-    // Scroll carousel to top on open and reset selected size
+    // Scroll carousel & page to start on open or when switching to another listing
     if (isOpen) {
       setActiveImageIndex(0);
+      setQuantity(1);
+      if (carouselRef.current) {
+        carouselRef.current.scrollTo({ left: 0, behavior: 'auto' });
+      }
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+      }
       setIsLoading(false);
       setSelectedSize('');
       setFeedbackToast(null);
+      setIsDeliveryReturnsOpen(false);
+      pushedDeliveryHistoryRef.current = false;
+      setIsAboutBrandOpen(false);
+      pushedAboutBrandHistoryRef.current = false;
+      setIsSizeChartOpen(false);
+      pushedSizeChartHistoryRef.current = false;
+      setIsAllReviewsOpen(false);
+      setOpenListingReviewMenuId(null);
+      setActiveReportReview(null);
+      pushedReportReviewHistoryRef.current = false;
     }
   }, [isOpen, item?.id]);
+
+  // Close listing-level Report Review page when browser/phone back fires popstate
+  useEffect(() => {
+    if (!activeReportReview) return;
+    const handlePopState = () => {
+      pushedReportReviewHistoryRef.current = false;
+      setActiveReportReview(null);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeReportReview]);
+
+  // Fetch visible reviews from Supabase `product_reviews` for this listing
+  useEffect(() => {
+    if (!isOpen || !item?.id) {
+      setListingReviews([]);
+      return;
+    }
+    let isMounted = true;
+    setIsLoadingReviews(true);
+    fetchVisibleListingReviews(item.id)
+      .then((rows) => {
+        if (isMounted) setListingReviews(rows);
+      })
+      .catch(() => {
+        if (isMounted) setListingReviews([]);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingReviews(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, item?.id]);
+
+  const isSignedInUser = Boolean(user?.isLoggedIn && user?.id && user.id !== 'guest');
+  const currentUserId = isSignedInUser && user?.id ? user.id.trim() : '';
+
+  const bayesianRating = useMemo(
+    () => calculateBayesianRating(listingReviews.map((r) => r.rating)),
+    [listingReviews]
+  );
+
+  const featuredListingReviews = useMemo(
+    () => listingReviews.filter(shouldShowOnListingPage),
+    [listingReviews]
+  );
+
+  const handleToggleReviewHelpful = async (review: ProductReview) => {
+    if (!isSignedInUser || !currentUserId) return;
+    if (helpfulPendingIds[review.id]) return;
+
+    setHelpfulPendingIds((prev) => ({ ...prev, [review.id]: true }));
+    const res = await toggleReviewHelpful(review, currentUserId);
+    setHelpfulPendingIds((prev) => ({ ...prev, [review.id]: false }));
+
+    if (!res.error) {
+      setListingReviews((prev) =>
+        prev.map((r) =>
+          r.id === review.id
+            ? { ...r, helpful_count: res.helpfulCount, helpful_user_ids: res.helpfulUserIds }
+            : r
+        )
+      );
+    }
+  };
+
+  // Close Delivery & returns page when browser/phone back fires popstate
+  useEffect(() => {
+    if (!isDeliveryReturnsOpen) return;
+    const handlePopState = () => {
+      pushedDeliveryHistoryRef.current = false;
+      setIsDeliveryReturnsOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [isDeliveryReturnsOpen]);
+
+  // Close About this brand page when browser/phone back fires popstate
+  useEffect(() => {
+    if (!isAboutBrandOpen) return;
+    const handlePopState = () => {
+      pushedAboutBrandHistoryRef.current = false;
+      setIsAboutBrandOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [isAboutBrandOpen]);
+
+  // Close Size chart page when browser/phone back fires popstate
+  useEffect(() => {
+    if (!isSizeChartOpen) return;
+    const handlePopState = () => {
+      pushedSizeChartHistoryRef.current = false;
+      setIsSizeChartOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [isSizeChartOpen]);
+
+  // Fetch Size chart rows from Supabase `size_chart` table
+  useEffect(() => {
+    if (!isOpen || !item?.id) return;
+    let isMounted = true;
+
+    const loadSizeChart = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('size_chart')
+          .select('*')
+          .order('display_order', { ascending: true });
+
+        if (!isMounted || error || !Array.isArray(data) || data.length === 0) {
+          return;
+        }
+
+        const normalizeRow = (row: Record<string, any>): SizeChartRow => ({
+          id: row.id,
+          listing_id: row.listing_id ? String(row.listing_id).trim() : null,
+          label_size: String(row.label_size ?? row.size ?? '').trim(),
+          uk: String(row.uk ?? '').trim(),
+          waist: String(row.waist ?? '').trim(),
+          hips: String(row.hips ?? '').trim(),
+          height: String(row.height ?? '').trim(),
+          display_order: typeof row.display_order === 'number' ? row.display_order : Number(row.display_order) || 0,
+        });
+
+        const parsedRows = data
+          .map(normalizeRow)
+          .filter((r) => r.label_size.length > 0);
+
+        if (parsedRows.length === 0) return;
+
+        const targetIdLower = String(item.id).trim().toLowerCase();
+        const listingSpecific = parsedRows.filter(
+          (r) => r.listing_id && r.listing_id.toLowerCase() === targetIdLower
+        );
+        const generalRows = parsedRows.filter((r) => !r.listing_id);
+
+        const chosen =
+          listingSpecific.length > 0
+            ? listingSpecific
+            : generalRows.length > 0
+              ? generalRows
+              : parsedRows;
+
+        setSizeChartRows(chosen);
+      } catch {
+        // Keep default chart rows as fallback
+      }
+    };
+
+    loadSizeChart();
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, item?.id, isSizeChartOpen]);
+
+  // Fetch Delivery & returns text from dedicated Supabase `delivery_and_returns` table
+  useEffect(() => {
+    if (!isOpen || !item?.id) return;
+    let isMounted = true;
+
+    const loadDeliveryReturnsInfo = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('delivery_and_returns')
+          .select('*');
+
+        if (!isMounted || error || !Array.isArray(data) || data.length === 0) return;
+
+        const extractText = (row: Record<string, any>): string => {
+          const val =
+            row.content ??
+            row.information ??
+            row.info ??
+            row.description ??
+            row.text ??
+            row.body ??
+            row.message ??
+            '';
+          return typeof val === 'string' ? val.trim() : String(val || '').trim();
+        };
+
+        const targetIdLower = String(item.id).trim().toLowerCase();
+
+        // 1. Prefer a row specifically assigned to this listing_id (if any)
+        const specificRow = data.find((row: any) => {
+          const rid = String(row.listing_id ?? '').trim().toLowerCase();
+          return rid && rid === targetIdLower && extractText(row).length > 0;
+        });
+        if (specificRow) {
+          setDeliveryReturnsTableText(extractText(specificRow));
+          return;
+        }
+
+        // 2. Otherwise use the general row (listing_id is empty/null)
+        const generalRow = data.find((row: any) => {
+          const rid = String(row.listing_id ?? '').trim();
+          return !rid && extractText(row).length > 0;
+        });
+        if (generalRow) {
+          setDeliveryReturnsTableText(extractText(generalRow));
+          return;
+        }
+
+        // 3. Otherwise use the first row with text
+        const firstWithText = data.find((row: any) => extractText(row).length > 0);
+        setDeliveryReturnsTableText(firstWithText ? extractText(firstWithText) : '');
+      } catch {
+        // Keep fallback
+      }
+    };
+
+    loadDeliveryReturnsInfo();
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, item?.id, isDeliveryReturnsOpen]);
+
+  // Fetch any listing IDs listed in `items_you_might_like` that are not yet in `allListings`
+  useEffect(() => {
+    if (!isOpen || !item?.itemsYouMightLike || item.itemsYouMightLike.length === 0) return;
+
+    const norm = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
+    const compact = (val: string) => val.trim().toLowerCase().replace(/\s+/g, '');
+    const currentNorm = norm(String(item.id));
+    const currentCompact = compact(String(item.id));
+
+    const existingKeys = new Set<string>();
+    for (const l of allListings) {
+      if (!l?.id) continue;
+      existingKeys.add(norm(String(l.id)));
+      existingKeys.add(compact(String(l.id)));
+    }
+    for (const key of Object.keys(fetchedRelatedById)) {
+      existingKeys.add(norm(key));
+      existingKeys.add(compact(key));
+    }
+
+    const missingIds = item.itemsYouMightLike.filter((rawId) => {
+      const n = norm(rawId);
+      const c = compact(rawId);
+      return (
+        n &&
+        n !== currentNorm &&
+        c !== currentCompact &&
+        !existingKeys.has(n) &&
+        !existingKeys.has(c)
+      );
+    });
+
+    if (missingIds.length === 0) return;
+
+    let isMounted = true;
+    Promise.all(
+      missingIds.map(async (relId) => {
+        const found = await fetchListingById(relId);
+        return { relId, found };
+      })
+    )
+      .then((results) => {
+        if (!isMounted) return;
+        const foundMap: Record<string, FurnitureItem> = {};
+        for (const { relId, found } of results) {
+          if (found) {
+            foundMap[norm(String(found.id))] = found;
+            foundMap[compact(String(found.id))] = found;
+            foundMap[norm(relId)] = found;
+            foundMap[compact(relId)] = found;
+          }
+        }
+        if (Object.keys(foundMap).length > 0) {
+          setFetchedRelatedById((prev) => ({ ...prev, ...foundMap }));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, item?.id, item?.itemsYouMightLike, allListings]);
+
+  // Resolve "Items you might like": show ALL IDs from Supabase `items_you_might_like` column
+  // preserving their exact order, or fall back to other listings in the app when empty.
+  const relatedListings = useMemo<FurnitureItem[]>(() => {
+    if (!item) return [];
+    const norm = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
+    const compact = (val: string) => val.trim().toLowerCase().replace(/\s+/g, '');
+    const currentNorm = norm(String(item.id));
+    const currentCompact = compact(String(item.id));
+
+    const poolByExactId = new Map<string, FurnitureItem>();
+    const poolByNormId = new Map<string, FurnitureItem>();
+    const poolByCompactId = new Map<string, FurnitureItem>();
+    for (const candidate of [...allListings, ...Object.values(fetchedRelatedById)]) {
+      if (!candidate?.id) continue;
+      const exactKey = String(candidate.id).trim();
+      const normKey = norm(exactKey);
+      const compactKey = compact(exactKey);
+      if (normKey === currentNorm || compactKey === currentCompact) continue;
+      if (!poolByExactId.has(exactKey)) poolByExactId.set(exactKey, candidate);
+      if (!poolByNormId.has(normKey)) poolByNormId.set(normKey, candidate);
+      if (!poolByCompactId.has(compactKey)) poolByCompactId.set(compactKey, candidate);
+    }
+
+    const configuredIds = item.itemsYouMightLike || [];
+    if (configuredIds.length > 0) {
+      const matched: FurnitureItem[] = [];
+      const seen = new Set<string>();
+      for (const rawId of configuredIds) {
+        const trimmed = rawId.trim();
+        if (!trimmed) continue;
+        const found =
+          poolByExactId.get(trimmed) ||
+          poolByNormId.get(norm(trimmed)) ||
+          poolByCompactId.get(compact(trimmed)) ||
+          poolByCompactId.get(compact(`listing ${trimmed}`));
+        if (found) {
+          const foundKey = norm(String(found.id));
+          if (!seen.has(foundKey)) {
+            seen.add(foundKey);
+            matched.push(found);
+          }
+        }
+      }
+      if (matched.length > 0) {
+        return matched;
+      }
+    }
+
+    // Fallback when no IDs are set in `items_you_might_like`: show other listings in the app
+    const others = allListings.filter((candidate) => {
+      if (!candidate?.id) return false;
+      const n = norm(String(candidate.id));
+      const c = compact(String(candidate.id));
+      return n !== currentNorm && c !== currentCompact;
+    });
+    const sameCategory = others.filter(
+      (c) =>
+        item.category &&
+        c.category &&
+        c.category.toLowerCase().trim() === item.category.toLowerCase().trim()
+    );
+    const remaining = others.filter((c) => !sameCategory.some((sc) => sc.id === c.id));
+    return [...sameCategory, ...remaining].slice(0, 8);
+  }, [item, allListings, fetchedRelatedById]);
 
   // Record view into Supabase `listing_views` table
   useEffect(() => {
@@ -186,8 +692,24 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
 
   const handleOverlayBackRef = useRef<() => boolean>(() => false);
   handleOverlayBackRef.current = () => {
+    if (activeReportReview) {
+      closeListingReportReviewPage();
+      return true;
+    }
     if (isPhotoModalOpen) {
       setIsPhotoModalOpen(false);
+      return true;
+    }
+    if (isDeliveryReturnsOpen) {
+      closeDeliveryReturnsPage();
+      return true;
+    }
+    if (isAboutBrandOpen) {
+      closeAboutBrandPage();
+      return true;
+    }
+    if (isSizeChartOpen) {
+      closeSizeChartPage();
       return true;
     }
     if (isReportModalOpen) {
@@ -215,40 +737,24 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
     (item.category && item.category.toLowerCase().includes('shoe')) ||
       (item.shoeSize && item.shoeSize.trim().length > 0)
   );
+  const availableClothingSizes = CLOTHING_SIZES.filter((sz) => {
+    const availability = item.sizeAvailability;
+    if (!availability) return true;
+    return availability[sz] !== false;
+  });
   const sizeOptions: readonly string[] = isShoeListing
     ? parseShoeSizeOptions(item.shoeSize)
-    : CLOTHING_SIZES;
-
-  const touchStartX = useRef<number | null>(null);
-  const touchEndX = useRef<number | null>(null);
-
-  const handleCarouselTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.targetTouches[0].clientX;
-    touchEndX.current = null;
-  };
-
-  const handleCarouselTouchMove = (e: React.TouchEvent) => {
-    touchEndX.current = e.targetTouches[0].clientX;
-  };
-
-  const handleCarouselTouchEnd = () => {
-    if (touchStartX.current === null || touchEndX.current === null) return;
-    const distance = touchStartX.current - touchEndX.current;
-    if (distance > 35 && activeImageIndex < allImages.length - 1) {
-      scrollToImageIndex(activeImageIndex + 1);
-    } else if (distance < -35 && activeImageIndex > 0) {
-      scrollToImageIndex(activeImageIndex - 1);
-    }
-    touchStartX.current = null;
-    touchEndX.current = null;
-  };
+    : availableClothingSizes;
 
   const handleCarouselScroll = () => {
     if (carouselRef.current) {
       const { scrollLeft, clientWidth } = carouselRef.current;
       if (clientWidth > 0) {
-        const nextIndex = Math.round(scrollLeft / clientWidth);
-        if (nextIndex !== activeImageIndex && nextIndex >= 0 && nextIndex < allImages.length) {
+        const nextIndex = Math.max(
+          0,
+          Math.min(allImages.length - 1, Math.round(scrollLeft / clientWidth))
+        );
+        if (nextIndex !== activeImageIndex) {
           setActiveImageIndex(nextIndex);
         }
       }
@@ -287,49 +793,23 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
       } else if (e.key === 'ArrowRight') {
         handleNextImage();
       } else if (e.key === 'Escape') {
-        onClose();
+        if (isDeliveryReturnsOpen) {
+          closeDeliveryReturnsPage();
+        } else if (isAboutBrandOpen) {
+          closeAboutBrandPage();
+        } else if (isSizeChartOpen) {
+          closeSizeChartPage();
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeImageIndex, allImages.length]);
-
-  const checkIsUserLoggedIn = (): boolean => {
-    if (user) {
-      return Boolean(
-        user.isLoggedIn &&
-          user.id &&
-          user.id !== 'guest' &&
-          user.id !== 'guest_deleted'
-      );
-    }
-    try {
-      const raw = localStorage.getItem('user_data');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return Boolean(
-          parsed?.isLoggedIn &&
-            parsed?.id &&
-            parsed.id !== 'guest' &&
-            parsed.id !== 'guest_deleted'
-        );
-      }
-    } catch {}
-    return false;
-  };
+  }, [activeImageIndex, allImages.length, isDeliveryReturnsOpen, isAboutBrandOpen, isSizeChartOpen]);
 
   const handleAddToCart = () => {
-    // Check if user is signed in
-    if (!checkIsUserLoggedIn()) {
-      if (onOpenAuth) {
-        onOpenAuth('signin');
-      } else {
-        window.location.href = '/auth?mode=signin';
-      }
-      return;
-    }
-
-    if (!selectedSize) {
+    if (!item.isAccessory && !selectedSize) {
       setFeedbackToast({ message: 'select size', type: 'warning' });
       setTimeout(() => {
         setFeedbackToast(null);
@@ -348,7 +828,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
     }
 
     const finalQty = Math.min(5, Math.max(1, quantity));
-    addToCart(item, finalQty, selectedSize);
+    addToCart(item, finalQty, item.isAccessory ? undefined : selectedSize);
     setFeedbackToast({ message: 'Added to your cart!', type: 'success' });
     setTimeout(() => {
       setFeedbackToast(null);
@@ -356,17 +836,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
   };
 
   const handleBuyNow = () => {
-    // Check if user is signed in
-    if (!checkIsUserLoggedIn()) {
-      if (onOpenAuth) {
-        onOpenAuth('signin');
-      } else {
-        window.location.href = '/auth?mode=signin';
-      }
-      return;
-    }
-
-    if (!selectedSize) {
+    if (!item.isAccessory && !selectedSize) {
       setFeedbackToast({ message: 'select size', type: 'warning' });
       setTimeout(() => {
         setFeedbackToast(null);
@@ -375,7 +845,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
     }
 
     const finalQty = Math.min(5, Math.max(1, quantity));
-    addToCart(item, finalQty, selectedSize);
+    addToCart(item, finalQty, item.isAccessory ? undefined : selectedSize);
     if (onOpenCart) {
       onOpenCart();
     }
@@ -486,7 +956,11 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto px-4 md:px-6 lg:px-8 pt-4 pb-12">
+      <main
+        ref={mainScrollRef}
+        className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto touch-pan-y px-4 md:px-6 lg:px-8 pt-4 pb-12"
+        style={{ touchAction: 'pan-y' }}
+      >
         {isLoading ? (
           <div className="w-full max-w-2xl mx-auto space-y-4 animate-pulse">
             {/* Shimmer Hero Image */}
@@ -536,17 +1010,24 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
               <div
                 ref={carouselRef}
                 onScroll={handleCarouselScroll}
-                onTouchStart={handleCarouselTouchStart}
-                onTouchMove={handleCarouselTouchMove}
-                onTouchEnd={handleCarouselTouchEnd}
-                className="w-full h-full flex overflow-x-auto snap-x snap-mandatory scrollbar-none touch-pan-x rounded-none"
-                style={{ scrollBehavior: 'smooth' }}
+                className="w-full h-full flex flex-nowrap gap-0 p-0 m-0 overflow-x-auto overflow-y-hidden snap-x snap-mandatory scroll-smooth no-scrollbar touch-pan-x rounded-none"
+                style={{
+                  scrollSnapType: 'x mandatory',
+                  touchAction: 'pan-x',
+                  scrollBehavior: 'smooth',
+                  WebkitOverflowScrolling: 'touch',
+                  overscrollBehaviorX: 'contain',
+                }}
               >
                 {allImages.map((imgUrl, idx) => (
                   <div
                     key={idx}
                     onClick={() => setIsPhotoModalOpen(true)}
-                    className="w-full h-full shrink-0 snap-center snap-always relative flex items-center justify-center cursor-pointer rounded-none"
+                    className="w-full min-w-full max-w-full basis-full h-full shrink-0 grow-0 p-0 m-0 snap-center snap-always relative flex items-center justify-center cursor-pointer rounded-none"
+                    style={{
+                      scrollSnapAlign: 'center',
+                      scrollSnapStop: 'always',
+                    }}
                   >
                     <img
                       src={typeof navigator !== 'undefined' && !navigator.onLine ? BLANK_WHITE_IMAGE : imgUrl}
@@ -554,7 +1035,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
                       onError={(e) => {
                         e.currentTarget.src = BLANK_WHITE_IMAGE;
                       }}
-                      className="w-full h-full object-cover select-none rounded-none"
+                      className="w-full h-full block object-cover select-none rounded-none p-0 m-0"
                       loading="lazy"
                       decoding="async"
                       draggable={false}
@@ -681,7 +1162,7 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
               </div>
 
               {/* Value Highlights */}
-              <div className="pt-2">
+              <div className="pt-2 space-y-2">
                 <div
                   className={`w-full text-white text-xs font-extrabold py-2 px-2.5 rounded-lg shadow-xs flex items-center justify-center text-center ${
                     isItemInStock ? 'bg-[#2D8EDE]' : 'bg-gray-600'
@@ -695,38 +1176,76 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
                       : 'Made to order'
                     : 'Out of stock'}
                 </div>
+
+                {/* Delivery & Returns clickable row */}
+                <button
+                  type="button"
+                  onClick={openDeliveryReturnsPage}
+                  className="w-full flex items-center justify-between py-2.5 px-1 text-left text-xs sm:text-sm font-extrabold text-gray-900 hover:text-[#2D8EDE] active:opacity-75 transition-colors cursor-pointer"
+                >
+                  <span>Delivery &amp; Returns</span>
+                  <ChevronRight className="w-4 h-4 text-gray-500 shrink-0" />
+                </button>
+
+                {/* About this brand clickable row */}
+                <button
+                  type="button"
+                  onClick={openAboutBrandPage}
+                  className="w-full flex items-center justify-between py-2.5 px-1 text-left text-xs sm:text-sm font-extrabold text-gray-900 hover:text-[#2D8EDE] active:opacity-75 transition-colors cursor-pointer border-t border-gray-200"
+                >
+                  <span>About this brand</span>
+                  <ChevronRight className="w-4 h-4 text-gray-500 shrink-0" />
+                </button>
               </div>
 
-              {/* Sizes: Shoe sizes (3-9) for Shoes category, Clothing sizes (S, M, L, X, XL) otherwise */}
-              <div className="pt-3 border-t border-gray-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-gray-900 uppercase tracking-wider">
-                    {isShoeListing ? 'Select Shoe Size' : 'Select Size'}
-                  </span>
-                  <span className="text-xs font-black text-[#2D8EDE]">
-                    Size: {selectedSize || 'Not selected'}
-                  </span>
+              {/* Sizes: Hidden when accessories === 'yes', otherwise Shoe sizes (3-9) or Clothing sizes (S, M, L, X, XL) */}
+              {!item.isAccessory && (
+                <div className="pt-3 border-t border-gray-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-gray-900 uppercase tracking-wider">
+                      {isShoeListing ? 'Select Shoe Size' : 'Select Size'}
+                    </span>
+                    <span className="text-xs font-black text-[#2D8EDE]">
+                      Size: {selectedSize || 'Not selected'}
+                    </span>
+                  </div>
+                  {sizeOptions.length > 0 ? (
+                    <div className={`grid gap-1.5 ${sizeOptions.length === 7 ? 'grid-cols-7' : 'grid-cols-5'}`}>
+                      {sizeOptions.map((sz) => {
+                        const isSelected = selectedSize === sz;
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => setSelectedSize(sz)}
+                            className={`py-2 px-1 text-center font-black text-xs rounded-xl border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#2D8EDE] text-white border-[#2D8EDE] shadow-xs'
+                                : 'bg-white text-gray-800 border-gray-300 hover:border-[#2D8EDE]'
+                            }`}
+                          >
+                            {sz}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs font-semibold text-gray-500">
+                      No sizes currently available
+                    </p>
+                  )}
+
+                  {/* Size chart clickable row below Select Size */}
+                  <button
+                    type="button"
+                    onClick={openSizeChartPage}
+                    className="w-full flex items-center justify-between pt-2 pb-1 px-1 text-left text-xs sm:text-sm font-extrabold text-gray-900 hover:text-[#2D8EDE] active:opacity-75 transition-colors cursor-pointer mt-1"
+                  >
+                    <span>Size chart</span>
+                    <ChevronRight className="w-4 h-4 text-gray-500 shrink-0" />
+                  </button>
                 </div>
-                <div className={`grid gap-1.5 ${sizeOptions.length === 7 ? 'grid-cols-7' : 'grid-cols-5'}`}>
-                  {sizeOptions.map((sz) => {
-                    const isSelected = selectedSize === sz;
-                    return (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() => setSelectedSize(sz)}
-                        className={`py-2 px-1 text-center font-black text-xs rounded-xl border transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#2D8EDE] text-white border-[#2D8EDE] shadow-xs'
-                            : 'bg-white text-gray-800 border-gray-300 hover:border-[#2D8EDE]'
-                        }`}
-                      >
-                        {sz}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              )}
 
               {/* Delivery Estimation */}
               <div className="pt-3 border-t border-gray-200 flex items-center justify-between">
@@ -744,6 +1263,120 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
                 <span className="text-[11px] font-bold text-[#2D8EDE]">
                   Door-to-door
                 </span>
+              </div>
+
+              {/* Reviews section under Delivery Estimation */}
+              <div className="pt-3 border-t border-gray-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-gray-900">
+                    Reviews
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs sm:text-sm font-black text-gray-900">
+                      {bayesianRating.toFixed(1)}
+                    </span>
+                    <StarRatingDisplay rating={bayesianRating} sizeClass="w-3.5 h-3.5" />
+                    <span className="text-[11px] font-semibold text-gray-500">
+                      ({listingReviews.length}{' '}
+                      {listingReviews.length === 1 ? 'review' : 'reviews'})
+                    </span>
+                  </div>
+                </div>
+
+                {/* Featured reviews where listing_page_display = 'show review' */}
+                {featuredListingReviews.length > 0 && (
+                  <div className="divide-y divide-gray-200">
+                    {featuredListingReviews.map((rev) => {
+                      const hasMarkedHelpful = Boolean(
+                        currentUserId && rev.helpful_user_ids.includes(currentUserId)
+                      );
+                      const isHelpfulBusy = Boolean(helpfulPendingIds[rev.id]);
+                      return (
+                        <div key={rev.id} className="py-2.5 first:pt-1 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-extrabold text-gray-900 truncate">
+                              {rev.first_name}
+                            </p>
+
+                            {/* 3 dots -> shows "Report review" */}
+                            <div className="relative shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenListingReviewMenuId((prev) =>
+                                    prev === rev.id ? null : rev.id
+                                  )
+                                }
+                                aria-label="Review options"
+                                className="p-1 -mr-1 text-gray-500 hover:text-gray-700 rounded-md cursor-pointer"
+                              >
+                                <MoreVertical className="w-4 h-4" />
+                              </button>
+
+                              {openListingReviewMenuId === rev.id && (
+                                <>
+                                  <div
+                                    className="fixed inset-0 z-20"
+                                    onClick={() => setOpenListingReviewMenuId(null)}
+                                  />
+                                  <div className="absolute right-0 top-7 z-30 min-w-[140px] bg-white border border-gray-200 rounded-xl shadow-lg py-1 overflow-hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() => openListingReportReviewPage(rev)}
+                                      className="w-full px-3.5 py-2 text-left text-xs font-bold text-gray-800 hover:bg-gray-50 active:bg-gray-100 whitespace-nowrap cursor-pointer"
+                                    >
+                                      Report review
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs text-gray-700 font-medium leading-relaxed line-clamp-2">
+                            {rev.your_review}
+                          </p>
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              disabled={!isSignedInUser || isHelpfulBusy}
+                              onClick={() => {
+                                if (!isSignedInUser || isHelpfulBusy) return;
+                                handleToggleReviewHelpful(rev);
+                              }}
+                              className={`inline-flex items-center gap-1.5 text-[11px] font-bold py-1 px-2 rounded-lg border transition-colors ${
+                                !isSignedInUser
+                                  ? 'border-gray-200 text-gray-400 bg-gray-50 cursor-not-allowed'
+                                  : hasMarkedHelpful
+                                  ? 'border-[#2D8EDE] text-[#2D8EDE] bg-blue-50/70 cursor-pointer'
+                                  : 'border-gray-300 text-gray-700 hover:border-[#2D8EDE] hover:text-[#2D8EDE] cursor-pointer'
+                              }`}
+                            >
+                              <ThumbsUp
+                                className={`w-3 h-3 ${
+                                  hasMarkedHelpful && isSignedInUser
+                                    ? 'fill-[#2D8EDE] text-[#2D8EDE]'
+                                    : ''
+                                }`}
+                              />
+                              <span>Helpful</span>
+                              <span>({rev.helpful_count})</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Show all reviews button */}
+                <button
+                  type="button"
+                  onClick={() => setIsAllReviewsOpen(true)}
+                  className="w-full flex items-center justify-between pt-2 pb-0.5 px-1 text-left text-xs sm:text-sm font-extrabold text-[#2D8EDE] hover:text-[#2579BE] active:opacity-75 transition-colors cursor-pointer border-t border-gray-200"
+                >
+                  <span>Show all reviews</span>
+                  <ChevronRight className="w-4 h-4 text-[#2D8EDE] shrink-0" />
+                </button>
               </div>
             </div>
 
@@ -772,6 +1405,31 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
             </div>
           </div>
         </div>
+        )}
+
+        {/* Items you might like section at bottom of listing page */}
+        {!isLoading && relatedListings.length > 0 && (
+          <section className="mt-6 pt-5 border-t border-gray-200 space-y-3">
+            <h2 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
+              Items you might like
+            </h2>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+              {relatedListings.map((relatedItem, idx) => (
+                <FurnitureCard
+                  key={`${relatedItem.id}-${idx}`}
+                  item={relatedItem}
+                  isSaved={savedItemIds.includes(relatedItem.id)}
+                  onSelect={(clicked) => {
+                    if (onSelectItem) {
+                      onSelectItem(clicked);
+                    }
+                  }}
+                  onToggleSave={onToggleSave}
+                  showMenuDots={false}
+                />
+              ))}
+            </div>
+          </section>
         )}
       </main>
 
@@ -880,9 +1538,192 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
         </div>
       )}
 
+      {/* Full Page Delivery & Returns View (Slide Transition Right to Left) */}
+      <AnimatePresence>
+        {isDeliveryReturnsOpen && (
+          <motion.div
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans"
+          >
+            {/* Header: Blue go back button at top left & "Delivery & returns" centered */}
+            <header className="shrink-0 z-30 w-full bg-white border-b border-gray-300">
+              <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 h-14 flex items-center justify-between relative">
+                <button
+                  type="button"
+                  onClick={closeDeliveryReturnsPage}
+                  aria-label="Go back"
+                  className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50/50 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
+                </button>
+
+                <div className="absolute left-1/2 -translate-x-1/2">
+                  <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans whitespace-nowrap">
+                    Delivery &amp; returns
+                  </span>
+                </div>
+
+                <div className="w-6" />
+              </div>
+            </header>
+
+            {/* Plain text content from Supabase `delivery_and_returns` table (no surrounding box) */}
+            <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-5 py-6">
+              {(deliveryReturnsTableText || item.deliveryAndReturns || '').trim().length > 0 ? (
+                <p className="text-xs sm:text-sm text-gray-800 leading-relaxed font-medium whitespace-pre-line">
+                  {deliveryReturnsTableText || item.deliveryAndReturns}
+                </p>
+              ) : null}
+            </main>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Full Page About This Brand View (Slide Transition Right to Left) */}
+      <AnimatePresence>
+        {isAboutBrandOpen && (
+          <motion.div
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans"
+          >
+            {/* Header: Blue go back button at top left & "About this brand" centered */}
+            <header className="shrink-0 z-30 w-full bg-white border-b border-gray-300">
+              <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 h-14 flex items-center justify-between relative">
+                <button
+                  type="button"
+                  onClick={closeAboutBrandPage}
+                  aria-label="Go back"
+                  className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50/50 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
+                </button>
+
+                <div className="absolute left-1/2 -translate-x-1/2">
+                  <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans whitespace-nowrap">
+                    About this brand
+                  </span>
+                </div>
+
+                <div className="w-6" />
+              </div>
+            </header>
+
+            {/* Plain text content from Supabase `about_this_brand` column (no surrounding box) */}
+            <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-5 py-6">
+              {item.aboutThisBrand && item.aboutThisBrand.trim().length > 0 ? (
+                <p className="text-xs sm:text-sm text-gray-800 leading-relaxed font-medium whitespace-pre-line">
+                  {item.aboutThisBrand}
+                </p>
+              ) : null}
+            </main>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Full Page Size Chart View (Slide Transition Right to Left) */}
+      <AnimatePresence>
+        {isSizeChartOpen && (
+          <motion.div
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans"
+          >
+            {/* Header: Blue go back button at top left & "Size chart" centered */}
+            <header className="shrink-0 z-30 w-full bg-white border-b border-gray-300">
+              <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 h-14 flex items-center justify-between relative">
+                <button
+                  type="button"
+                  onClick={closeSizeChartPage}
+                  aria-label="Go back"
+                  className="p-2 -ml-2 rounded-lg text-[#2D8EDE] hover:bg-blue-50/50 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-6 h-6 stroke-[2.5]" />
+                </button>
+
+                <div className="absolute left-1/2 -translate-x-1/2">
+                  <span className="font-extrabold text-sm sm:text-base tracking-tight text-gray-900 font-sans whitespace-nowrap">
+                    Size chart
+                  </span>
+                </div>
+
+                <div className="w-6" />
+              </div>
+            </header>
+
+            {/* Size Chart Table loaded from Supabase `size_chart` table */}
+            <main className="flex-1 w-full max-w-md md:max-w-2xl mx-auto overflow-y-auto px-4 py-6">
+              <div className="w-full rounded-xl border border-gray-200 overflow-hidden bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-center text-xs sm:text-sm">
+                    <thead>
+                      <tr className="bg-[#F7F7F7] border-b border-gray-200">
+                        <th className="py-3.5 px-2 font-bold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                          Label Size
+                        </th>
+                        <th className="py-3.5 px-2 font-bold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                          UK
+                        </th>
+                        <th className="py-3.5 px-2 font-bold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                          Waist
+                        </th>
+                        <th className="py-3.5 px-2 font-bold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                          Hips
+                        </th>
+                        <th className="py-3.5 px-2 font-bold text-gray-900 whitespace-nowrap">
+                          Height
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sizeChartRows.map((row, idx) => (
+                        <tr
+                          key={row.id ?? `${row.label_size}-${idx}`}
+                          className="border-b border-gray-200 last:border-b-0 bg-white"
+                        >
+                          <td className="py-3.5 px-2 font-bold text-gray-900 border-r border-gray-200 whitespace-nowrap bg-[#F7F7F7]">
+                            {row.label_size}
+                          </td>
+                          <td className="py-3.5 px-2 font-semibold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                            {row.uk}
+                          </td>
+                          <td className="py-3.5 px-2 font-semibold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                            {row.waist}
+                          </td>
+                          <td className="py-3.5 px-2 font-semibold text-gray-900 border-r border-gray-200 whitespace-nowrap">
+                            {row.hips}
+                          </td>
+                          <td className="py-3.5 px-2 font-semibold text-gray-900 whitespace-nowrap">
+                            {row.height}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </main>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Full Page Report Listing Flow */}
-      {isReportModalOpen && (
-        <div className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none animate-in slide-in-from-right duration-200">
+      <AnimatePresence>
+        {isReportModalOpen && (
+          <motion.div
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+            className="fixed inset-0 z-60 bg-white flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden font-sans select-none"
+          >
           {/* Header: Go back option (<) on top left and App Name in middle */}
           <header className="shrink-0 z-30 w-full bg-white border-b border-gray-300">
             <div className="w-full max-w-md md:max-w-7xl mx-auto px-4 h-14 flex items-center justify-between relative">
@@ -966,8 +1807,9 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
               </button>
             </div>
           </footer>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Fullscreen Photo Modal with all-directional matrix pinch zoom and pan */}
       <PhotoViewerModal
@@ -976,6 +1818,31 @@ export const ListingDetailPage: React.FC<ListingDetailPageProps> = ({
         images={allImages.length > 0 ? allImages : [item.imageUrl]}
         initialIndex={activeImageIndex}
         title={item.title}
+      />
+
+      {/* Full Page Reviews Modal (slides from left to right) + Nested Write Review Page */}
+      <ListingReviewsModal
+        isOpen={isAllReviewsOpen}
+        onClose={() => setIsAllReviewsOpen(false)}
+        item={item}
+        itemImageUrl={allImages[0] && allImages[0] !== BLANK_WHITE_IMAGE ? allImages[0] : item.imageUrl}
+        reviews={listingReviews}
+        isLoadingReviews={isLoadingReviews}
+        user={user}
+        onToggleHelpful={handleToggleReviewHelpful}
+        helpfulPendingIds={helpfulPendingIds}
+        onReviewSubmitted={() => {
+          if (item?.id) {
+            fetchVisibleListingReviews(item.id).then(setListingReviews).catch(() => {});
+          }
+        }}
+      />
+
+      {/* Full Page Report Review Modal (opened from featured reviews on Listing page) */}
+      <ReportReviewModal
+        review={activeReportReview}
+        onClose={closeListingReportReviewPage}
+        user={user}
       />
     </div>
   );

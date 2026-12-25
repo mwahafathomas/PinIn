@@ -6,7 +6,9 @@ import {
   Bookmark,
 } from 'lucide-react';
 import { FurnitureItem, FilterState } from '../types/furniture';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { BLANK_WHITE_IMAGE, getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getListingThumbnailFromStorage } from '../services/storageService';
+import { formatDisplayCategory } from '../utils/formatUtils';
 
 interface FilterResultsPageProps {
   isOpen: boolean;
@@ -33,40 +35,73 @@ const ResultItemCard: React.FC<{
   onToggleSave?: (itemId: string, e: React.MouseEvent) => void;
 }> = ({ item, isSaved, onSelectItem, onToggleSave }) => {
   const [isLoaded, setIsLoaded] = useState(false);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string>(
+    item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE ? item.imageUrl : BLANK_WHITE_IMAGE
+  );
+
+  useEffect(() => {
+    let isMounted = true;
+    if (item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE) {
+      setThumbnailUrl(item.imageUrl);
+    }
+
+    const fetchThumbnail = async () => {
+      try {
+        const url = await getListingThumbnailFromStorage(item.id);
+        if (!isMounted) return;
+        if (url && url !== BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(url);
+        } else if (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
+      } catch {
+        if (isMounted && (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE)) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
+      }
+    };
+
+    fetchThumbnail();
+    return () => {
+      isMounted = false;
+    };
+  }, [item.id, item.imageUrl]);
 
   return (
     <div
       onClick={() => onSelectItem(item)}
-      className="group bg-white rounded-none border border-gray-200 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col cursor-pointer h-72 sm:h-80"
+      className="group relative flex flex-col self-start w-full bg-white rounded-none border border-gray-200 overflow-clip touch-pan-y shadow-xs hover:shadow-md transition-all cursor-pointer"
     >
-      {/* Photo Container takes at least 80% with sharp 90-degree corners */}
-      <div className="relative h-[80%] bg-gray-100 rounded-none overflow-hidden shrink-0">
+      {/* Photo Container: exact 4:5 aspect ratio matching Home page listing cards */}
+      <div className="relative aspect-4/5 w-full bg-gray-100 rounded-none overflow-clip touch-pan-y shrink-0">
         {/* Shimmer Skeleton while image loads */}
         {!isLoaded && (
-          <div className="absolute inset-0 bg-gradient-to-r from-gray-200 via-gray-100 to-gray-200 animate-pulse z-0" />
+          <div className="absolute inset-0 bg-gradient-to-r from-gray-200 via-gray-100 to-gray-200 animate-pulse z-0 pointer-events-none" />
         )}
 
         <img
-          src={getOptimizedImageUrl(item.imageUrl, { width: 400, quality: 70, format: 'webp' })}
+          src={
+            thumbnailUrl && thumbnailUrl !== BLANK_WHITE_IMAGE
+              ? getOptimizedImageUrl(thumbnailUrl, { width: 400, quality: 70, format: 'webp' })
+              : BLANK_WHITE_IMAGE
+          }
           alt={item.title}
           onLoad={() => setIsLoaded(true)}
           onError={(e) => {
             setIsLoaded(true);
             const target = e.currentTarget;
-            if (!target.dataset.fallback) {
-              target.dataset.fallback = 'true';
-              target.src = 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=800&auto=format&fit=crop&q=80';
-            }
+            target.src = BLANK_WHITE_IMAGE;
           }}
-          className={`w-full h-full object-cover group-hover:scale-105 transition-all duration-300 rounded-none ${
+          className={`absolute inset-0 w-full h-full object-cover [@media(hover:hover)]:group-hover:scale-105 transition-all duration-300 rounded-none select-none pointer-events-none ${
             isLoaded ? 'opacity-100' : 'opacity-0'
           }`}
           loading="lazy"
           decoding="async"
+          draggable={false}
         />
 
         {/* Price Blue Badge with Rand 'R' */}
-        <div className="absolute top-2 left-2 z-10">
+        <div className="absolute top-2 left-2 z-10 pointer-events-none">
           {item.salePrice !== undefined && item.salePrice !== null && item.salePrice > 0 ? (
             <div className="bg-[#2D8EDE] text-white text-xs font-black px-2 py-0.5 rounded-lg shadow-sm flex flex-col items-start leading-tight">
               <span className="line-through text-white/70 text-[10px] font-semibold">
@@ -105,13 +140,13 @@ const ResultItemCard: React.FC<{
         )}
       </div>
 
-      {/* Info Area - 20% below */}
-      <div className="p-2 h-[20%] flex flex-col justify-center overflow-hidden">
-        <h3 className="font-extrabold text-xs text-gray-900 line-clamp-1 group-hover:text-[#2D8EDE] transition-colors leading-tight">
+      {/* Info Area matching Home page listing cards */}
+      <div className="px-2.5 py-2 bg-white h-[3.25rem] shrink-0 flex flex-col justify-center border-t border-gray-100 overflow-clip">
+        <h3 className="font-bold text-xs text-gray-900 truncate group-hover:text-[#2D8EDE] transition-colors leading-tight">
           {item.title}
         </h3>
-        <span className="text-[10px] font-semibold text-gray-400 capitalize truncate mt-0.5">
-          {item.category}
+        <span className="text-[11px] text-gray-500 capitalize truncate mt-0.5">
+          {formatDisplayCategory(item.category, item.title)}
         </span>
       </div>
     </div>
@@ -242,7 +277,7 @@ export const FilterResultsPage: React.FC<FilterResultsPageProps> = ({
       </div>
 
       {/* Main Grid Area (Scrollable in middle) */}
-      <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto px-3 md:px-6 lg:px-8 pt-3 pb-8">
+      <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto touch-pan-y px-3 md:px-6 lg:px-8 pt-3 pb-8">
         {isLoading ? (
           /* Shimmer Skeleton Grid Loader */
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 md:gap-4 animate-pulse">

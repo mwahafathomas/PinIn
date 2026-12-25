@@ -12,7 +12,12 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { OrderRecord } from '../services/ordersService';
+import {
+  OrderRecord,
+  AvailableListingsSnapshot,
+  fetchAvailableListingsFromSupabase,
+  filterOrdersByAvailableListings,
+} from '../services/ordersService';
 import { submitReturnRequest } from '../services/returnsAndRefundsService';
 import { supabase } from '../supabaseClient';
 import { UserAccount } from '../types/furniture';
@@ -54,21 +59,53 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
   const [showPolicyOverlay, setShowPolicyOverlay] = useState<boolean>(false);
   const [showExchangeNoticePopup, setShowExchangeNoticePopup] = useState<boolean>(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [availableListings, setAvailableListings] = useState<AvailableListingsSnapshot>({
+    ids: new Set(),
+    titles: new Set(),
+    titlesById: {},
+    loaded: false,
+  });
+  const [isCheckingListings, setIsCheckingListings] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let isMounted = true;
+    setIsCheckingListings(true);
+    fetchAvailableListingsFromSupabase()
+      .then((snapshot) => {
+        if (isMounted) {
+          setAvailableListings(snapshot);
+        }
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsCheckingListings(false);
+        }
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen]);
+
+  const availableOrders = useMemo(
+    () => filterOrdersByAvailableListings(orders || [], availableListings),
+    [orders, availableListings]
+  );
 
   const getOrderDisplayImage = (order?: OrderRecord | null): string => {
     if (!order) return '';
     if (order.imageUrl && !failedImages[order.imageUrl]) {
       return order.imageUrl;
     }
-    if (order.images && order.images.length > 0) {
-      const found = order.images.find((img) => img && !failedImages[img]);
-      if (found) return found;
-    }
     if (order.items && order.items.length > 0) {
       const found = order.items.find((i) => i.imageUrl && !failedImages[i.imageUrl])?.imageUrl;
       if (found) return found;
     }
-    return order.imageUrl || '';
+    if (order.images && order.images.length > 0) {
+      const found = order.images.find((img) => img && !failedImages[img]);
+      if (found) return found;
+    }
+    return '';
   };
 
   // Reset states when closing
@@ -331,19 +368,14 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
             {/* 5: place words like "learn more about our return policy", make "Return policy" clickable */}
             <p className="text-center text-xs text-gray-600 font-medium">
               learn more about our{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenPolicies) {
-                    onOpenPolicies();
-                  } else {
-                    setShowPolicyOverlay(true);
-                  }
-                }}
+              <a
+                href="https://www.pinin.co.za/returns-refunds"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="text-[#2D8EDE] font-extrabold underline hover:text-[#2579BE] cursor-pointer"
               >
                 Return policy
-              </button>
+              </a>
             </p>
           </footer>
         </div>
@@ -358,7 +390,11 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
           {/* List of items that were bought in the app (only delivered items eligible for return) */}
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">
             {(() => {
-              const deliveredOrders = (orders || []).filter((order) => {
+              if (isCheckingListings) {
+                return <div className="w-full flex-1 bg-white min-h-[320px]" />;
+              }
+
+              const deliveredOrders = availableOrders.filter((order) => {
                 const statusStr = (order.status || order.deliveryStatus || '').trim().toLowerCase();
                 return statusStr === 'delivered';
               });
@@ -393,7 +429,7 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
                         setStep(30);
                       }
                     }}
-                    className={`grid grid-cols-2 divide-x divide-gray-300 w-full min-h-[140px] transition-colors ${
+                    className={`grid grid-cols-2 divide-x divide-gray-300 last:border-b last:border-gray-300 w-full min-h-[140px] transition-colors ${
                       isReturnable
                         ? 'hover:bg-blue-50/30 cursor-pointer active:scale-[0.99]'
                         : 'opacity-70 cursor-not-allowed bg-gray-50/40'
@@ -665,7 +701,7 @@ export const ReturnsFlowModal: React.FC<ReturnsFlowModalProps> = ({
       {/* Exchange Only Notice Popup Modal */}
       {showExchangeNoticePopup && (
         <div
-          className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-60 bg-black/60 flex items-center justify-center p-4 animate-in fade-in duration-150"
           onClick={() => setShowExchangeNoticePopup(false)}
         >
           <div

@@ -14,6 +14,7 @@ export interface SupabaseProfileRow {
   phone: string | null;
   location: string | null;
   bio: string | null;
+  gender?: string | null;
   refunds?: number | null;
   created_at?: string;
   updated_at?: string;
@@ -78,7 +79,7 @@ export async function fetchUserProfile(userId: string): Promise<Partial<UserAcco
     }
 
     const row = res.data as SupabaseProfileRow;
-    const cleanSurname = (row.surname || '').trim();
+    let cleanSurname = (row.surname || '').trim();
     let firstName = (row.name || '').trim();
 
     if (cleanSurname && firstName.toLowerCase().endsWith(cleanSurname.toLowerCase())) {
@@ -92,6 +93,9 @@ export async function fetchUserProfile(userId: string): Promise<Partial<UserAcco
       } else {
         const parts = fn.split(/\s+/);
         firstName = parts[0] || '';
+        if (!cleanSurname && parts.length > 1) {
+          cleanSurname = parts.slice(1).join(' ');
+        }
       }
     }
 
@@ -111,6 +115,7 @@ export async function fetchUserProfile(userId: string): Promise<Partial<UserAcco
       phone: row.phone || '',
       location: row.location || '',
       bio: row.bio || '',
+      gender: row.gender ? String(row.gender).trim() : '',
       refunds: typeof row.refunds === 'number' ? row.refunds : Number(row.refunds) || 0,
     };
 
@@ -131,11 +136,15 @@ export async function upsertUserProfile(profile: {
   avatar?: string;
   phone?: string;
   location?: string;
+  province?: string;
   bio?: string;
+  gender?: string;
 }): Promise<boolean> {
+  if (!profile.id) return false;
   try {
     let cleanName = (profile.name || '').trim();
     const cleanSurname = (profile.surname || '').trim();
+    const cleanGender = profile.gender !== undefined ? profile.gender.trim() : undefined;
 
     if (cleanSurname && cleanName.toLowerCase().endsWith(cleanSurname.toLowerCase())) {
       cleanName = cleanName.slice(0, cleanName.length - cleanSurname.length).trim();
@@ -143,75 +152,137 @@ export async function upsertUserProfile(profile: {
 
     const fullName = cleanName && cleanSurname
       ? `${cleanName} ${cleanSurname}`.trim()
-      : (cleanName || '');
+      : (cleanName || profile.email?.split('@')[0] || '');
 
-    // Cache local profile with all fields including bio and surname
+    const existingCached = getLocalUserProfile(profile.id);
+    const resolvedGender =
+      cleanGender !== undefined ? cleanGender : existingCached?.gender;
+
+    // Cache local profile with all fields including bio, surname, and gender
     markUserProfileUpdated(profile.id);
     setLocalUserProfile(profile.id, {
       id: profile.id,
-      name: cleanName,
+      name: cleanName || fullName,
       surname: cleanSurname,
       email: profile.email,
       avatar: profile.avatar,
       phone: profile.phone,
       location: profile.location,
       bio: profile.bio,
+      ...(resolvedGender !== undefined ? { gender: resolvedGender } : {}),
     });
 
-    // Also update Supabase Auth user metadata so session and auth store the updated name & surname
+    // Update Supabase Auth user metadata only when an authenticated session exists
     try {
-      await supabase.auth.updateUser({
-        data: {
-          name: cleanName,
-          first_name: cleanName,
-          surname: cleanSurname,
-          last_name: cleanSurname,
-          full_name: fullName,
-        },
-      });
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user?.id === profile.id) {
+        await supabase.auth.updateUser({
+          data: {
+            name: cleanName || fullName,
+            first_name: cleanName || fullName,
+            surname: cleanSurname,
+            last_name: cleanSurname,
+            full_name: fullName,
+            ...(profile.bio !== undefined ? { bio: profile.bio } : {}),
+            ...(profile.location !== undefined ? { location: profile.location } : {}),
+            ...(profile.phone !== undefined ? { phone: profile.phone } : {}),
+            ...(cleanGender ? { gender: cleanGender } : {}),
+          },
+        });
+      }
     } catch (authErr) {
       console.warn('supabase.auth.updateUser notice:', authErr);
     }
 
-    // Also sync to localStorage user_data immediately
+    // Also sync to localStorage user_data if it belongs to this same user
     try {
       const stored = localStorage.getItem('user_data');
-      const parsed = stored ? JSON.parse(stored) : {};
-      localStorage.setItem(
-        'user_data',
-        JSON.stringify({
-          ...parsed,
-          name: cleanName,
-          surname: cleanSurname,
-          full_name: fullName,
-        })
-      );
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && parsed.id === profile.id) {
+          localStorage.setItem(
+            'user_data',
+            JSON.stringify({
+              ...parsed,
+              name: cleanName || parsed.name,
+              surname: cleanSurname,
+              full_name: fullName,
+              ...(resolvedGender !== undefined ? { gender: resolvedGender } : {}),
+            })
+          );
+        }
+      }
     } catch {}
 
-    // Supabase 'profiles' table columns
+    // Build payload using valid columns of public.profiles:
+    // id, email, full_name, phone, location, avatar_url, updated_at, province, refunds, gender
     const payload: Record<string, unknown> = {
       id: profile.id,
       updated_at: new Date().toISOString(),
     };
 
-    if (fullName) payload.full_name = fullName;
-    if (cleanName) payload.name = cleanName;
-    if (cleanSurname) payload.surname = cleanSurname;
-    if (profile.bio !== undefined) payload.bio = profile.bio;
-    if (profile.email !== undefined) payload.email = profile.email.trim();
-    if (profile.avatar !== undefined) payload.avatar_url = profile.avatar;
-    if (profile.phone !== undefined) payload.phone = profile.phone;
-    if (profile.location !== undefined) payload.location = profile.location;
+    if (profile.email !== undefined && profile.email.trim()) {
+      payload.email = profile.email.trim();
+    }
+    if (fullName) {
+      payload.full_name = fullName;
+    }
+    if (profile.phone !== undefined) {
+      payload.phone = profile.phone;
+    }
+    if (profile.location !== undefined) {
+      payload.location = profile.location;
+    }
+    if (profile.avatar !== undefined) {
+      payload.avatar_url = profile.avatar;
+    }
+    if (profile.province !== undefined) {
+      payload.province = profile.province;
+    }
+    if (cleanGender) {
+      payload.gender = cleanGender;
+    }
 
     let { error } = await supabase
       .from('profiles')
       .upsert(payload, { onConflict: 'id' });
 
-    // Fallback if 'surname' column is absent in custom profiles schema
-    if (error && error.message && error.message.toLowerCase().includes('surname')) {
-      delete payload.surname;
-      const retry = await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
-      error = retry.error;
+    // Resilient retry: strip any unknown column reported by PostgREST schema cache
+    let attempts = 0;
+    while (error && error.message && attempts < 6) {
+      const match = error.message.match(/Could not find the '([^']+)' column/i);
+      if (match && match[1] && match[1] in payload && match[1] !== 'id') {
+        delete payload[match[1]];
+        const retry = await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
+        error = retry.error;
+        attempts += 1;
+      } else {
+        break;
+      }
+    }
+
+    // Final minimal fallback if full payload failed (e.g., payload size / column constraint)
+    if (error) {
+      const minimalPayload: Record<string, unknown> = {
+        id: profile.id,
+        ...(profile.email ? { email: profile.email.trim() } : {}),
+        ...(fullName ? { full_name: fullName } : {}),
+        ...(cleanGender ? { gender: cleanGender } : {}),
+      };
+      let minimalRetry = await supabase
+        .from('profiles')
+        .upsert(minimalPayload, { onConflict: 'id' });
+      if (
+        minimalRetry.error &&
+        minimalRetry.error.message?.toLowerCase().includes('gender') &&
+        'gender' in minimalPayload
+      ) {
+        delete minimalPayload.gender;
+        minimalRetry = await supabase
+          .from('profiles')
+          .upsert(minimalPayload, { onConflict: 'id' });
+      }
+      error = minimalRetry.error;
     }
 
     if (error) {
@@ -232,6 +303,53 @@ export async function upsertUserProfile(profile: {
   } catch (err) {
     console.warn('upsertUserProfile exception:', err);
     return false;
+  }
+}
+
+// Ensure a registered/signed-in user has a row in Supabase 'profiles' without overwriting existing data
+export async function ensureUserProfileExists(profile: {
+  id: string;
+  name?: string;
+  surname?: string;
+  email?: string;
+  avatar?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  gender?: string;
+}): Promise<boolean> {
+  if (!profile.id) return false;
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id, email, full_name, gender')
+      .eq('id', profile.id)
+      .maybeSingle();
+
+    if (!error && data?.id) {
+      // Row already exists — only fill in missing email/full_name/gender if blank
+      const cleanGender = (profile.gender || '').trim();
+      if (
+        (!data.email && profile.email) ||
+        (!data.full_name && (profile.name || profile.surname)) ||
+        (!data.gender && cleanGender)
+      ) {
+        const cleanName = (profile.name || '').trim();
+        const cleanSurname = (profile.surname || '').trim();
+        const fullName = cleanName && cleanSurname ? `${cleanName} ${cleanSurname}`.trim() : cleanName;
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (!data.email && profile.email) patch.email = profile.email.trim();
+        if (!data.full_name && fullName) patch.full_name = fullName;
+        if (!data.gender && cleanGender) patch.gender = cleanGender;
+        await supabase.from('profiles').update(patch).eq('id', profile.id);
+      }
+      return true;
+    }
+
+    return await upsertUserProfile(profile);
+  } catch (err) {
+    console.warn('ensureUserProfileExists exception:', err);
+    return await upsertUserProfile(profile);
   }
 }
 

@@ -14,6 +14,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import {
   getCartItems,
+  fetchCartItemsFromSupabase,
   removeFromCart,
   updateCartQuantity,
   clearCart,
@@ -34,6 +35,8 @@ import {
   getSavedDeliveryAddress,
 } from './DeliveryAddressPage';
 import { CheckoutPage } from './CheckoutPage';
+import { getUserScopedKey } from '../utils/userStorage';
+import { loadUserDeliveryAddresses } from '../services/userDeliveryAddressesService';
 
 interface CartPageProps {
   isOpen: boolean;
@@ -258,23 +261,76 @@ export const CartPage: React.FC<CartPageProps> = ({
   );
 
   useEffect(() => {
+    const currentItems = getCartItems();
+    setItems(currentItems);
+    setSelectedItemIds(currentItems.map((i) => i.listingId || i.id));
+
+    const savedAddr = user?.isLoggedIn ? getSavedDeliveryAddress() : null;
+    setCurrentAddress(savedAddr);
+    if (savedAddr) {
+      setDeliveryAddress(
+        `${savedAddr.streetAddressLine1}${savedAddr.streetAddressLine2 ? `, ${savedAddr.streetAddressLine2}` : ''}, ${savedAddr.cityTown}, ${savedAddr.province}`
+      );
+    } else {
+      setDeliveryAddress(user?.location || '');
+    }
+
+    setBuyerName(
+      user?.isLoggedIn ? (user.surname ? `${user.name} ${user.surname}` : user.name) : ''
+    );
+    setBuyerEmail(user?.isLoggedIn ? user.email || '' : '');
+    setPlacedOrder(null);
+
     if (isOpen) {
-      const currentItems = getCartItems();
-      setItems(currentItems);
-      setSelectedItemIds(currentItems.map((i) => i.listingId || i.id));
+      let isMounted = true;
       setIsLoading(true);
       fetchDeliveryMethods().then((res) => {
-        if (res && res.length > 0) {
+        if (isMounted && res && res.length > 0) {
           setDeliveryMethods(res);
         }
       });
 
+      if (user?.isLoggedIn) {
+        fetchCartItemsFromSupabase(user.id, user.email)
+          .then((remoteCartItems) => {
+            if (!isMounted) return;
+            setItems(remoteCartItems);
+            setSelectedItemIds((prev) => {
+              const validIds = new Set(remoteCartItems.map((i) => i.listingId || i.id));
+              const kept = prev.filter((id) => validIds.has(id));
+              return kept.length > 0 ? kept : remoteCartItems.map((i) => i.listingId || i.id);
+            });
+          })
+          .finally(() => {
+            if (isMounted) setIsLoading(false);
+          });
+      }
+
+      if (user?.isLoggedIn && user?.email) {
+        loadUserDeliveryAddresses(user.email).then((remoteList) => {
+          if (!isMounted) return;
+          if (remoteList.length > 0) {
+            const topAddr = remoteList[0];
+            setCurrentAddress(topAddr);
+            setDeliveryAddress(
+              `${topAddr.streetAddressLine1}${topAddr.streetAddressLine2 ? `, ${topAddr.streetAddressLine2}` : ''}, ${topAddr.cityTown}, ${topAddr.province}`
+            );
+            if (topAddr.recipientName) {
+              setBuyerName(topAddr.recipientName);
+            }
+          }
+        });
+      }
+
       const timer = setTimeout(() => {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }, 600);
-      return () => clearTimeout(timer);
+      return () => {
+        isMounted = false;
+        clearTimeout(timer);
+      };
     }
-  }, [isOpen]);
+  }, [isOpen, user?.isLoggedIn, user?.id, user?.email, user?.name, user?.surname, user?.location]);
 
   useEffect(() => {
     const unsub = subscribeToCart(() => {
@@ -316,8 +372,11 @@ export const CartPage: React.FC<CartPageProps> = ({
     0
   );
 
-  const matchedMethodObj = deliveryMethods.find((m) => m.name === selectedDeliveryMethod);
-  const deliveryFee = matchedMethodObj ? matchedMethodObj.fee : 0;
+  const matchedMethodObj =
+    deliveryMethods.find(
+      (m) => (m.name || '').trim().toLowerCase() === (selectedDeliveryMethod || '').trim().toLowerCase()
+    ) || deliveryMethods[0];
+  const deliveryFee = matchedMethodObj ? Number(matchedMethodObj.price) || 0 : 0;
   const hasAddress = Boolean(currentAddress && currentAddress.streetAddressLine1);
 
   return (
@@ -430,7 +489,7 @@ export const CartPage: React.FC<CartPageProps> = ({
           /* Active Cart Form */
           <div className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto px-1 py-2 space-y-5">
-              <div className="space-y-3 pb-3">
+              <div className="space-y-3 pb-3 border-b border-gray-200">
                 <div className="flex items-center justify-between pb-2 border-b border-gray-200">
                   <button
                     type="button"
@@ -453,12 +512,12 @@ export const CartPage: React.FC<CartPageProps> = ({
                   </button>
                 </div>
 
-                {items.map((item) => {
+                {items.map((item, idx) => {
                   const itemId = item.listingId || item.id;
                   const isSelected = selectedItemIds.includes(itemId);
                   return (
                     <SwipeableCartCard
-                      key={itemId}
+                      key={`${item.id || itemId}-${idx}`}
                       item={item}
                       isSelected={isSelected}
                       onToggleSelect={handleToggleSelect}
@@ -478,7 +537,13 @@ export const CartPage: React.FC<CartPageProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setIsAddressPageOpen(true)}
+                    onClick={() => {
+                      if (!user?.isLoggedIn) {
+                        onOpenAuth?.('signin');
+                        return;
+                      }
+                      setIsAddressPageOpen(true);
+                    }}
                     className="text-xs font-bold text-[#2D8EDE] hover:underline cursor-pointer"
                   >
                     {currentAddress ? 'Change Address' : 'Add Address'}
@@ -500,7 +565,13 @@ export const CartPage: React.FC<CartPageProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setIsAddressPageOpen(true)}
+                    onClick={() => {
+                      if (!user?.isLoggedIn) {
+                        onOpenAuth?.('signin');
+                        return;
+                      }
+                      setIsAddressPageOpen(true);
+                    }}
                     className="w-full py-3 border border-dashed border-gray-300 rounded-xl text-xs font-bold text-gray-600 hover:border-[#2D8EDE] hover:text-[#2D8EDE] bg-gray-50/50 transition-colors cursor-pointer"
                   >
                     + Add Delivery Address
@@ -650,6 +721,7 @@ export const CartPage: React.FC<CartPageProps> = ({
       <DeliveryAddressPage
         isOpen={isAddressPageOpen}
         onClose={() => setIsAddressPageOpen(false)}
+        userEmail={user?.email}
         onSaveAddress={(addr) => {
           setCurrentAddress(addr);
           setDeliveryAddress(
@@ -662,14 +734,14 @@ export const CartPage: React.FC<CartPageProps> = ({
         title="Delivery Address"
       />
 
-      {/* Checkout Page appearing like it's sliding in from the left */}
+      {/* Checkout Page sliding in from right to left */}
       <AnimatePresence>
         {isCheckoutOpen && (
           <motion.div
-            initial={{ x: '-100%', opacity: 0.9 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: '-100%', opacity: 0.9 }}
-            transition={{ type: 'spring', stiffness: 350, damping: 30 }}
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
             className="fixed inset-0 z-50 bg-white flex flex-col"
           >
             <CheckoutPage
@@ -691,7 +763,10 @@ export const CartPage: React.FC<CartPageProps> = ({
               user={user}
               onOrderSuccess={(order) => {
                 try {
-                  localStorage.setItem('pinin_has_ever_ordered', 'true');
+                  const orderedKey = getUserScopedKey('pinin_has_ever_ordered_v2', user?.id || user?.email);
+                  if (orderedKey) {
+                    localStorage.setItem(orderedKey, 'true');
+                  }
                 } catch {}
                 setIsCheckoutOpen(false);
                 setPlacedOrder(order);

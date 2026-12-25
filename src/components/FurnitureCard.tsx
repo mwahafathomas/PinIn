@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { FurnitureItem } from '../types/furniture';
 import { BLANK_WHITE_IMAGE } from '../utils/imageOptimizer';
-import { supabase } from '../supabaseClient';
+import { getListingThumbnailFromStorage } from '../services/storageService';
+import { formatDisplayCategory } from '../utils/formatUtils';
 import { Bookmark, MoreVertical, Flag } from 'lucide-react';
 
 interface FurnitureCardProps {
@@ -35,27 +36,21 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
     let isMounted = true;
     if (item.imageUrl && item.imageUrl !== BLANK_WHITE_IMAGE) {
       setThumbnailUrl(item.imageUrl);
-      return;
     }
 
     const fetchThumbnail = async () => {
       try {
-        const idStr = item.id.toString();
-        const { data: files } = await supabase.storage.from('listing-images').list(idStr);
+        const url = await getListingThumbnailFromStorage(item.id);
         if (!isMounted) return;
-        if (files && files.length > 0) {
-          const validFiles = files.filter((f) => !f.name.startsWith('.'));
-          if (validFiles.length > 0) {
-            const { data } = supabase.storage.from('listing-images').getPublicUrl(`${idStr}/${validFiles[0].name}`);
-            if (data?.publicUrl) {
-              setThumbnailUrl(data.publicUrl);
-              return;
-            }
-          }
+        if (url && url !== BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(url);
+        } else if (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
         }
-        setThumbnailUrl(BLANK_WHITE_IMAGE);
       } catch {
-        if (isMounted) setThumbnailUrl(BLANK_WHITE_IMAGE);
+        if (isMounted && (!item.imageUrl || item.imageUrl === BLANK_WHITE_IMAGE)) {
+          setThumbnailUrl(BLANK_WHITE_IMAGE);
+        }
       }
     };
 
@@ -66,15 +61,15 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
   }, [item.id, item.imageUrl]);
 
   return (
-    <div className="group relative flex flex-col bg-white rounded-none border border-gray-200 overflow-hidden shadow-xs hover:shadow-md transition-all duration-200">
-      {/* Photo Container: ~80% of card height with sharp 90-degree corners (Swipeable without side arrows) */}
+    <div className="group relative flex flex-col self-start w-full bg-white rounded-none border border-gray-200 overflow-clip touch-pan-y shadow-xs hover:shadow-md transition-all duration-200">
+      {/* Photo Container: exact 4:5 aspect ratio with sharp 90-degree corners */}
       <div
-        className="relative aspect-4/5 w-full bg-white rounded-none overflow-hidden cursor-pointer"
+        className="relative aspect-4/5 w-full shrink-0 bg-white rounded-none overflow-clip touch-pan-y cursor-pointer"
         onClick={() => onSelect(item)}
       >
         {/* Shimmer skeleton while image loads */}
         {!isImageLoaded && (
-          <div className="absolute inset-0 bg-gradient-to-r from-gray-200 via-gray-100 to-gray-200 animate-pulse z-0" />
+          <div className="absolute inset-0 bg-gradient-to-r from-gray-200 via-gray-100 to-gray-200 animate-pulse z-0 pointer-events-none" />
         )}
 
         <img
@@ -86,7 +81,7 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
             const target = e.currentTarget;
             target.src = BLANK_WHITE_IMAGE;
           }}
-          className={`w-full h-full object-cover group-hover:scale-105 transition-all duration-300 select-none ${
+          className={`absolute inset-0 w-full h-full object-cover [@media(hover:hover)]:group-hover:scale-105 transition-all duration-300 select-none pointer-events-none ${
             isImageLoaded ? 'opacity-100' : 'opacity-0'
           }`}
           loading="lazy"
@@ -172,9 +167,9 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
         )}
       </div>
 
-      {/* Info Section: Compact name & location */}
+      {/* Info Section: Compact name & category */}
       <div
-        className="px-2.5 py-2 bg-white flex flex-col justify-center cursor-pointer border-t border-gray-100 min-h-[3.25rem]"
+        className="px-2.5 py-2 bg-white flex flex-col justify-center cursor-pointer border-t border-gray-100 h-[3.25rem] shrink-0"
         onClick={() => onSelect(item)}
       >
         {/* Furniture Name */}
@@ -184,7 +179,7 @@ export const FurnitureCard: React.FC<FurnitureCardProps> = ({
 
         {/* Category */}
         <div className="mt-0.5 flex items-center justify-between gap-1 text-gray-500 text-[11px]">
-          <span className="truncate">{item.category}</span>
+          <span className="truncate">{formatDisplayCategory(item.category, item.title)}</span>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,7 +12,14 @@ import {
   AlertTriangle,
   X,
 } from 'lucide-react';
-import { OrderRecord, OrderItem, getLocalOrders } from '../services/ordersService';
+import {
+  OrderRecord,
+  OrderItem,
+  getLocalOrders,
+  AvailableListingsSnapshot,
+  fetchAvailableListingsFromSupabase,
+  filterOrdersByAvailableListings,
+} from '../services/ordersService';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import {
   fetchOrderCancellationMessage,
@@ -21,6 +28,7 @@ import {
 import { supabase } from '../supabaseClient';
 import { getCachedArchivedImage, getArchivedListingImage } from '../services/listingArchiveService';
 import { registerBackHandler } from '../utils/backNavigation';
+import { getUserScopedKey } from '../utils/userStorage';
 import { motion } from 'motion/react';
 
 interface OrdersFlowModalProps {
@@ -47,11 +55,12 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
   // Local state for orders so cancellations reflect immediately in UI
   const [ordersList, setOrdersList] = useState<OrderRecord[]>(orders);
 
-  // Check if this user/device has ever bought anything
+  // Check if this signed-in user has ever bought anything
   const [hasEverBought, setHasEverBought] = useState<boolean>(() => {
     try {
       if (orders && orders.length > 0) return true;
-      if (localStorage.getItem('pinin_has_ever_ordered') === 'true') return true;
+      const orderedKey = getUserScopedKey('pinin_has_ever_ordered_v2');
+      if (orderedKey && localStorage.getItem(orderedKey) === 'true') return true;
       const local = getLocalOrders();
       if (local && local.length > 0) return true;
     } catch {}
@@ -63,10 +72,55 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
     if (orders && orders.length > 0) {
       setHasEverBought(true);
       try {
-        localStorage.setItem('pinin_has_ever_ordered', 'true');
+        const orderedKey = getUserScopedKey('pinin_has_ever_ordered_v2');
+        if (orderedKey) {
+          localStorage.setItem(orderedKey, 'true');
+        }
       } catch {}
+    } else {
+      try {
+        const orderedKey = getUserScopedKey('pinin_has_ever_ordered_v2');
+        const hasFlag = orderedKey ? localStorage.getItem(orderedKey) === 'true' : false;
+        const local = getLocalOrders();
+        setHasEverBought(hasFlag || (local && local.length > 0));
+      } catch {
+        setHasEverBought(false);
+      }
     }
-  }, [orders]);
+  }, [orders, isOpen]);
+
+  const [availableListings, setAvailableListings] = useState<AvailableListingsSnapshot>({
+    ids: new Set(),
+    titles: new Set(),
+    titlesById: {},
+    loaded: false,
+  });
+  const [isCheckingListings, setIsCheckingListings] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let isMounted = true;
+    setIsCheckingListings(true);
+    fetchAvailableListingsFromSupabase()
+      .then((snapshot) => {
+        if (isMounted) {
+          setAvailableListings(snapshot);
+        }
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsCheckingListings(false);
+        }
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen]);
+
+  const visibleOrders = useMemo(
+    () => filterOrdersByAvailableListings(ordersList, availableListings),
+    [ordersList, availableListings]
+  );
 
   // Refund / Cancellation States
   const [orderToRefund, setOrderToRefund] = useState<OrderRecord | null>(null);
@@ -160,8 +214,27 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
   const DEFAULT_PRODUCT_FALLBACK_IMAGE =
     'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=400&q=70&auto=format';
 
-  // Helper to get up to 4 images for an order, with graceful fallback for deleted items
+  // Helper to get up to 4 images for an order, prioritizing `orders.image_url` saved at purchase time
   const getOrderImages = (order: OrderRecord): string[] => {
+    const primaryOrderImg =
+      order.imageUrl && !failedImages[order.imageUrl] ? order.imageUrl : null;
+
+    if (order.items && order.items.length > 1) {
+      const collected: string[] = [];
+      const addUnique = (url?: string | null) => {
+        if (url && !failedImages[url] && !collected.includes(url)) {
+          collected.push(url);
+        }
+      };
+      addUnique(primaryOrderImg);
+      order.items.forEach((i) => addUnique(i.imageUrl));
+      if (collected.length > 0) return collected.slice(0, 4);
+    }
+
+    if (primaryOrderImg) {
+      return [primaryOrderImg];
+    }
+
     if (order.images && order.images.length > 0) {
       const valid = order.images.filter((img) => img && !failedImages[img]);
       if (valid.length > 0) return valid.slice(0, 4);
@@ -175,9 +248,8 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
       }
     }
     const fallbackArchived = order.listingId ? archivedImages[order.listingId] || getCachedArchivedImage(order.listingId) : null;
-    const finalOrderImg = order.imageUrl || fallbackArchived;
-    if (finalOrderImg && !failedImages[finalOrderImg]) {
-      return [finalOrderImg];
+    if (fallbackArchived && !failedImages[fallbackArchived]) {
+      return [fallbackArchived];
     }
     return [DEFAULT_PRODUCT_FALLBACK_IMAGE];
   };
@@ -351,8 +423,10 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
       {step === 10 && (
         <div className="flex-1 flex flex-col overflow-hidden w-full max-w-md md:max-w-3xl mx-auto">
           <main className="flex-1 overflow-y-auto divide-y divide-gray-300 bg-white">
-            {ordersList && ordersList.length > 0 ? (
-              ordersList.map((order) => {
+            {isCheckingListings ? (
+              <div className="w-full flex-1 bg-white min-h-[320px]" />
+            ) : visibleOrders && visibleOrders.length > 0 ? (
+              visibleOrders.map((order) => {
                 const images = getOrderImages(order);
                 const displayStatus =
                   order.status || order.deliveryStatus || 'Order placed';
@@ -374,6 +448,11 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
                             <img
                               src={getOptimizedImageUrl(images[0], { width: 300, quality: 75, format: 'webp' })}
                               alt={order.itemBought}
+                              onError={() => {
+                                if (images[0] && images[0] !== DEFAULT_PRODUCT_FALLBACK_IMAGE) {
+                                  setFailedImages((prev) => ({ ...prev, [images[0]]: true }));
+                                }
+                              }}
                               className="w-full h-full object-cover pointer-events-none select-none rounded-xl"
                               loading="lazy"
                             />
@@ -391,6 +470,11 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
                               <img
                                 src={getOptimizedImageUrl(imgUrl, { width: 160, quality: 70, format: 'webp' })}
                                 alt={`Item ${idx + 1}`}
+                                onError={() => {
+                                  if (imgUrl && imgUrl !== DEFAULT_PRODUCT_FALLBACK_IMAGE) {
+                                    setFailedImages((prev) => ({ ...prev, [imgUrl]: true }));
+                                  }
+                                }}
                                 className="w-full h-full object-cover pointer-events-none select-none rounded-lg"
                                 loading="lazy"
                               />
@@ -461,7 +545,7 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
                   </div>
                 );
               })
-            ) : hasEverBought ? (
+            ) : hasEverBought && ordersList.length === 0 ? (
               /* Show clean white space while past orders are loading from Supabase */
               <div className="w-full flex-1 bg-white min-h-[320px]" />
             ) : (
@@ -498,13 +582,17 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
               selectedOrder.items.map((item, idx) => {
                 const itemArchivedFallback = item.listingId ? (archivedImages[item.listingId] || getCachedArchivedImage(item.listingId)) : null;
                 const orderArchivedFallback = selectedOrder.listingId ? (archivedImages[selectedOrder.listingId] || getCachedArchivedImage(selectedOrder.listingId)) : null;
+                const isSingleItemOrder = selectedOrder.items!.length <= 1;
+                const primaryCandidate = isSingleItemOrder
+                  ? selectedOrder.imageUrl || item.imageUrl
+                  : item.imageUrl || selectedOrder.imageUrl;
                 const resolvedUrl =
-                  item.imageUrl ||
+                  (primaryCandidate && !failedImages[primaryCandidate] ? primaryCandidate : null) ||
+                  (selectedOrder.imageUrl && !failedImages[selectedOrder.imageUrl] ? selectedOrder.imageUrl : null) ||
                   itemArchivedFallback ||
-                  selectedOrder.imageUrl ||
                   orderArchivedFallback ||
-                  (selectedOrder.images && selectedOrder.images[0]);
-                const itemImg = failedImages[resolvedUrl || ''] || !resolvedUrl
+                  (selectedOrder.images && selectedOrder.images.find((u) => u && !failedImages[u]));
+                const itemImg = !resolvedUrl || failedImages[resolvedUrl]
                   ? DEFAULT_PRODUCT_FALLBACK_IMAGE
                   : getOptimizedImageUrl(resolvedUrl, { width: 300, quality: 75, format: 'webp' });
 
@@ -519,8 +607,8 @@ export const OrdersFlowModal: React.FC<OrdersFlowModalProps> = ({
                         src={itemImg}
                         alt={item.itemBought}
                         onError={() => {
-                          if (item.imageUrl) {
-                            setFailedImages((prev) => ({ ...prev, [item.imageUrl!]: true }));
+                          if (resolvedUrl && resolvedUrl !== DEFAULT_PRODUCT_FALLBACK_IMAGE) {
+                            setFailedImages((prev) => ({ ...prev, [resolvedUrl]: true }));
                           }
                         }}
                         className="w-28 h-28 object-cover rounded-xl pointer-events-none select-none"

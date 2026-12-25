@@ -190,7 +190,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
       </div>
 
       {/* 5-12 (Images) & 13-20 (Names): 2-Column Categories Grid */}
-      <main className="flex-1 w-full max-w-md md:max-w-3xl lg:max-w-4xl mx-auto overflow-y-auto bg-white">
+      <main className="flex-1 w-full max-w-md md:max-w-3xl lg:max-w-4xl mx-auto overflow-y-auto touch-pan-y bg-white">
         <div className="grid grid-cols-2 bg-gray-200 gap-px border-b border-gray-200">
           {displayEntries.map((entry) => {
             const imgKey = `${activeTab}_${entry.name}`;
@@ -201,7 +201,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
                 key={imgKey}
                 type="button"
                 onClick={() => handleItemClick(entry.name)}
-                className="relative block aspect-square w-full overflow-hidden bg-gray-100 text-left transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2D8EDE]"
+                className="relative block aspect-square w-full overflow-clip touch-pan-y bg-gray-100 text-left transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2D8EDE]"
               >
                 {/* 5-12: Full-bleed category image filling entire box */}
                 {hasValidImage ? (
@@ -213,7 +213,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
                       onError={() =>
                         setFailedImages((prev) => ({ ...prev, [imgKey]: true }))
                       }
-                      className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 select-none"
+                      className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-105 select-none pointer-events-none"
                       loading="lazy"
                       draggable={false}
                     />

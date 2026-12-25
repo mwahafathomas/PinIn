@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { motion, useMotionValue, useTransform } from 'motion/react';
 import { FurnitureItem } from '../types/furniture';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getOptimizedImageUrl, BLANK_WHITE_IMAGE } from '../utils/imageOptimizer';
 
 interface SavedItemsPageProps {
   isOpen: boolean;
@@ -85,8 +85,11 @@ const SwipeableSavedCard: React.FC<SwipeableSavedCardProps> = ({
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">
           <img
-            src={getOptimizedImageUrl(item.imageUrl, { width: 140, quality: 75, format: 'webp' })}
+            src={getOptimizedImageUrl(item.imageUrl, { width: 140, quality: 75, format: 'webp' }) || BLANK_WHITE_IMAGE}
             alt={item.title}
+            onError={(e) => {
+              e.currentTarget.src = BLANK_WHITE_IMAGE;
+            }}
             className="w-14 h-14 rounded-lg object-cover shrink-0 border border-gray-200"
             loading="lazy"
           />
@@ -146,16 +149,13 @@ export const SavedItemsPage: React.FC<SavedItemsPageProps> = ({
       <main className="flex-1 w-full max-w-md md:max-w-7xl mx-auto overflow-y-auto px-4 md:px-6 lg:px-8 pt-4 pb-12 space-y-4 text-left">
         {/* Empty State vs List of Saved Items */}
         {savedItems.length === 0 ? (
-          <div className="bg-white rounded-3xl border-2 border-gray-200 p-8 shadow-xs text-center space-y-3 my-auto max-w-md mx-auto">
+          <div className="p-8 text-center space-y-3 my-auto max-w-md mx-auto">
             <div className="w-16 h-16 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center mx-auto">
               <Bookmark className="w-8 h-8 opacity-40 text-gray-400" />
             </div>
             <h2 className="text-base font-black text-gray-900">
               No saved items yet
             </h2>
-            <p className="text-xs text-gray-500 max-w-xs mx-auto leading-relaxed">
-              Explore furniture on PinIn and tap the save icon on any listing to store it here.
-            </p>
             <div className="pt-2">
               <button
                 type="button"
@@ -165,7 +165,7 @@ export const SavedItemsPage: React.FC<SavedItemsPageProps> = ({
                 }}
                 className="py-2.5 px-5 bg-[#0052FF] hover:bg-blue-700 active:scale-95 text-white font-extrabold text-xs rounded-xl shadow-sm transition-all cursor-pointer"
               >
-                Browse Marketplace
+                Explore items
               </button>
             </div>
           </div>
